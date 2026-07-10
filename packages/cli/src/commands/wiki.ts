@@ -3,8 +3,7 @@
 // Usage: `beaver wiki ask "what did we decide about auth?"` from inside
 // a project directory. Bootstraps `.beaver/wiki/` on first use, then
 // calls @beaver-ai/core's askWiki() against the configured Claude Code
-// adapter. Prints the answer + cited pages as JSON to stdout so the
-// Tauri shell can parse it and render in the Wiki tab.
+// adapter. Prints the answer + cited pages as JSON for terminal scripts.
 
 import path from 'node:path';
 

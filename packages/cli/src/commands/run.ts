@@ -1,8 +1,5 @@
-// `beaver run [--no-server] "<goal>"` — start a new run.
-// v0.1: --no-server is mandatory; --server prints the Phase 4 stub.
+// `beaver run "<goal>"` — start a terminal-first run.
 // One-active-run rule (D11): rejects if any RUNNING/PAUSED run exists.
-
-import { createHash } from 'node:crypto';
 
 import { Command } from 'commander';
 
@@ -11,22 +8,17 @@ import {
   closeDb,
   listRunsByProject,
   openDb,
+  projectIdForRoot,
   updateRunStatus,
   type AgentEvent,
+  type ModelRouteSelector,
 } from '@beaver-ai/core';
 
 import { color } from '../render/colors.js';
+import { runCheckpointLoop } from '../terminal/checkpoint-loop.js';
 import { printerr, println, resolveDbPath } from './_shared.js';
 
 const ACTIVE = new Set(['RUNNING', 'PAUSED']);
-
-/** Mirror Beaver.seedProjectAndRun (api.ts) — sha256 hash of the
- *  absolute root path, sliced to 12 hex chars. Without this, the
- *  CLI's one-active-run guard would query a different project id
- *  than what Beaver wrote, silently making the guard inoperative. */
-function projectIdForRoot(rootPath: string): string {
-  return `p-${createHash('sha256').update(rootPath).digest('hex').slice(0, 12)}`;
-}
 
 function activeRunId(rootPath: string): string | null {
   const db = openDb({ path: resolveDbPath() });
@@ -63,9 +55,12 @@ export async function runRun(argv: string[]): Promise<number> {
   const cmd = new Command('run')
     .description('start a new run')
     .argument('<goal...>', 'natural-language goal (multi-word OK)')
-    .option('--no-server', 'headless mode (mandatory in v0.1)')
-    .option('--server', 'launch the local web server (Phase 4 — not landed)')
     .option('--replace-active', 'abort an existing active run before starting')
+    .option('--provider <provider>', 'run-wide provider override (claude-code or codex)')
+    .option('--model <model>', 'run-wide exact model override')
+    .option('--profile <profile-id>', 'run-wide model profile override')
+    .option('--budget <usd>', 'hard run budget in USD')
+    .option('--auto-approve', 'run non-interactively and approve human review gates')
     .option('--auto-approve-final-review', 'auto-approve the final-review checkpoint')
     .option(
       '--always-accept',
@@ -79,21 +74,46 @@ export async function runRun(argv: string[]): Promise<number> {
     return 2;
   }
   const opts = cmd.opts<{
+    autoApprove?: boolean;
     autoApproveFinalReview?: boolean;
     replaceActive?: boolean;
-    server?: boolean;
     alwaysAccept?: boolean;
+    provider?: string;
+    model?: string;
+    profile?: string;
+    budget?: string;
   }>();
-  if (opts.server) {
-    printerr(color.warn('run: --server: Phase 4 not landed yet; use --no-server'));
-    return 2;
-  }
   const goal = cmd.args.join(' ').trim();
   if (!goal) {
     printerr('run: missing <goal>');
     return 2;
   }
   const cwd = process.cwd();
+  const autoApprove = opts.autoApprove === true || opts.autoApproveFinalReview === true;
+  if (opts.provider !== undefined && opts.provider !== 'claude-code' && opts.provider !== 'codex') {
+    printerr(color.error(`run: unsupported provider '${opts.provider}'`));
+    return 2;
+  }
+  if (opts.profile !== undefined && (opts.provider !== undefined || opts.model !== undefined)) {
+    printerr(color.error('run: --profile cannot be combined with --provider or --model'));
+    return 2;
+  }
+  const budgetUsd = opts.budget !== undefined ? Number(opts.budget) : undefined;
+  if (budgetUsd !== undefined && (!Number.isFinite(budgetUsd) || budgetUsd <= 0)) {
+    printerr(color.error('run: --budget must be a positive number'));
+    return 2;
+  }
+  const route: ModelRouteSelector | undefined =
+    opts.profile !== undefined
+      ? { profileId: opts.profile }
+      : opts.provider !== undefined
+        ? {
+            provider: opts.provider,
+            ...(opts.model !== undefined ? { model: opts.model } : {}),
+          }
+        : opts.model !== undefined
+          ? { model: opts.model }
+          : undefined;
   println(color.dim(`run: goal = ${goal}`));
   const active = activeRunId(cwd);
   if (active) {
@@ -109,10 +129,34 @@ export async function runRun(argv: string[]): Promise<number> {
       return 1;
     }
   }
+  if (!process.stdin.isTTY && !autoApprove) {
+    printerr(
+      color.error(
+        'run: interactive checkpoints require a TTY; use --auto-approve for CI or piped execution',
+      ),
+    );
+    return 2;
+  }
+
+  const dbPath = resolveDbPath();
+  const checkpointSessions: Array<{ abort: AbortController; promise: Promise<void> }> = [];
+  const runAbort = new AbortController();
+  let currentRunId: string | null = null;
+  let interrupted = false;
   const beaver = new Beaver({
     rootPath: cwd,
-    autoApproveFinalReview: opts.autoApproveFinalReview === true,
+    dbPath,
+    autoApproveFinalReview: autoApprove,
     alwaysAccept: opts.alwaysAccept === true,
+    onRunCreated: ({ runId, provider }) => {
+      currentRunId = runId;
+      println(color.dim(`run: ${runId} · provider: ${provider}`));
+      if (autoApprove) return;
+      checkpointSessions.at(-1)?.abort.abort();
+      const abort = new AbortController();
+      const promise = runCheckpointLoop({ dbPath, runId, signal: abort.signal });
+      checkpointSessions.push({ abort, promise });
+    },
     onAgentEvent: (() => {
       let lastText = '';
       return (event: AgentEvent) => {
@@ -125,24 +169,54 @@ export async function runRun(argv: string[]): Promise<number> {
       };
     })(),
   });
+  const onSigint = (): void => {
+    if (interrupted) return;
+    interrupted = true;
+    runAbort.abort();
+    checkpointSessions.at(-1)?.abort.abort();
+    if (currentRunId) {
+      try {
+        abortRun(currentRunId);
+      } catch {
+        // The orchestrator may be closing the ledger concurrently; its signal
+        // path still records ABORTED when the provider returns.
+      }
+    }
+    printerr(color.warn('run: interrupt received; aborting active provider and checkpoint waits'));
+  };
+  process.once('SIGINT', onSigint);
   try {
     println(color.dim('run: planning and dispatching agent...'));
-    if (opts.autoApproveFinalReview) {
-      println(color.dim('run: final review will be auto-approved for launcher mode'));
+    if (autoApprove) {
+      println(color.dim('run: human review gates will be auto-approved'));
     }
-    // v0.1.1-C — Tauri shell sets BEAVER_PARENT_RUN_ID when the user
-    // clicks "Continue run" on a finished run. Threading it through
-    // here lets the refiner/planner produce incremental edits.
+    // Follow-up runs can supply a parent id through the environment.
     const parentRunId = process.env['BEAVER_PARENT_RUN_ID'];
     const result = await beaver.run({
       goal,
+      signal: runAbort.signal,
       ...(parentRunId !== undefined && parentRunId.length > 0 ? { parentRunId } : {}),
+      ...(route !== undefined ? { route } : {}),
+      ...(budgetUsd !== undefined ? { budgetUsd } : {}),
     });
     println(color.dim(`run: provider = ${result.provider}`));
+    if (result.routes.length > 0) {
+      const renderedRoutes = result.routes
+        .map(
+          (item) =>
+            `${item.role}${item.taskId ? `:${item.taskId}` : ''}=${item.provider}/${item.model}`,
+        )
+        .join(', ');
+      println(color.dim(`run: routes = ${renderedRoutes}`));
+    }
     println(color.success(`run: ${result.runId} → ${result.finalState}`));
-    return result.finalState === 'COMPLETED' ? 0 : 1;
+    return interrupted ? 130 : result.finalState === 'COMPLETED' ? 0 : 1;
   } catch (e) {
     printerr(color.error(`run: ${(e as Error).message}`));
-    return 1;
+    return interrupted ? 130 : 1;
+  } finally {
+    process.removeListener('SIGINT', onSigint);
+    for (const session of checkpointSessions) session.abort.abort();
+    await Promise.allSettled(checkpointSessions.map((session) => session.promise));
   }
 }

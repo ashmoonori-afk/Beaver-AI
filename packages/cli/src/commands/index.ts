@@ -7,8 +7,10 @@
 import { runAbort } from './abort.js';
 import { runAnswer } from './answer.js';
 import { runCheckpoints } from './checkpoints.js';
+import { runCosts } from './costs.js';
 import { runInit } from './init.js';
 import { runLogs } from './logs.js';
+import { runModels } from './models.js';
 import { runRefine } from './refine.js';
 import { runResume } from './resume.js';
 import { runRun } from './run.js';
@@ -24,6 +26,8 @@ export const COMMANDS: Record<string, CommandHandler> = {
   status: runStatus,
   logs: runLogs,
   checkpoints: runCheckpoints,
+  costs: runCosts,
+  models: runModels,
   answer: runAnswer,
   resume: runResume,
   abort: runAbort,

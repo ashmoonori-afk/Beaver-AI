@@ -1,8 +1,7 @@
 // `beaver refine "<goal>"` — emit a structured RefinementResult JSON
 // for the supplied goal. Used by:
 //
-//   1. The Tauri desktop shell (4D.2.x) — spawns this as a sidecar
-//      and emits the parsed result to the renderer.
+//   1. Terminal workflows that want a standalone refinement preview.
 //   2. CI and humans inspecting the planner's output.
 //
 // W.12.2 (real generation) — invokes the LLM via ClaudeCodeAdapter.

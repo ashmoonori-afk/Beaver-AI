@@ -1,18 +1,19 @@
 // `beaver checkpoints [<run-id>]` — list pending checkpoints.
 
-import path from 'node:path';
-
 import { Command } from 'commander';
 
-import { CheckpointKindSchema, listRunsByProject, pendingFor } from '@beaver-ai/core';
+import {
+  CheckpointKindSchema,
+  getRun,
+  listRunsByProject,
+  pendingFor,
+  projectIdForRoot,
+  sumCostsByRun,
+} from '@beaver-ai/core';
 
 import { color } from '../render/colors.js';
 import { renderCheckpoint } from '../render/checkpoint.js';
 import { printerr, println, withDb } from './_shared.js';
-
-function projectIdFor(rootPath: string): string {
-  return `p-${path.basename(rootPath)}`;
-}
 
 export async function runCheckpoints(argv: string[]): Promise<number> {
   const cmd = new Command('checkpoints')
@@ -30,7 +31,7 @@ export async function runCheckpoints(argv: string[]): Promise<number> {
   return withDb(async (db) => {
     let runId = explicit;
     if (!runId) {
-      const rows = listRunsByProject(db, projectIdFor(process.cwd()));
+      const rows = listRunsByProject(db, projectIdForRoot(process.cwd()));
       if (rows.length === 0) {
         println(color.dim('checkpoints: no runs in this project'));
         return 0;
@@ -42,12 +43,18 @@ export async function runCheckpoints(argv: string[]): Promise<number> {
       println(color.dim(`checkpoints: 0 pending for run ${runId}`));
       return 0;
     }
+    const run = getRun(db, runId);
+    const elapsedMs = run
+      ? (run.ended_at ? new Date(run.ended_at).getTime() : Date.now()) -
+        new Date(run.started_at).getTime()
+      : 0;
+    const spentUsd = sumCostsByRun(db, runId);
     for (const cp of open) {
       println(
         renderCheckpoint({
           kind: CheckpointKindSchema.parse(cp.kind),
           prompt: cp.prompt,
-          header: { runId: cp.run_id, spentUsd: 0, elapsedMs: 0, context: `id ${cp.id}` },
+          header: { runId: cp.run_id, spentUsd, elapsedMs, context: `id ${cp.id}` },
         }),
       );
       println('');

@@ -3,446 +3,399 @@
 </p>
 
 ```
-
  ▄▄▄▄▄
  █    █  ▄▄▄    ▄▄▄   ▄   ▄   ▄▄▄    ▄ ▄▄
  █▄▄▄▄▀ █▀  █  ▀   █  ▀▄ ▄▀  █▀  █   █▀  ▀
  █    █ █▀▀▀▀  ▄▀▀▀█   █▄█   █▀▀▀▀   █
  █▄▄▄▄▀ ▀█▄▄▀  ▀▄▄▀█    █    ▀█▄▄▀   █
-
 ```
 
 # Beaver AI
 
-> Fully autonomous local development orchestrator. Drives **Claude Code + Codex** agents through `plan → execute → review → integrate` loops with strong policy guardrails (sandbox, USD budget, hooks). Pauses only at well-defined human checkpoints.
+Beaver AI는 여러 LLM 코딩 에이전트를 한 저장소 작업에 연결하는 **터미널 우선, 로컬 우선 워크플로우 엔진**입니다. 목표를 계획과 작업으로 나누고, Git 작업 공간에서 실행하며, 검토와 사람의 승인을 거쳐 결과를 통합하는 과정을 SQLite 이벤트 원장에 남깁니다.
 
-[![ci](https://github.com/ashmoonori-afk/Beaver-AI-Dev/actions/workflows/ci.yml/badge.svg)](https://github.com/ashmoonori-afk/Beaver-AI-Dev/actions/workflows/ci.yml) · 1,000 tests · MIT
+현재 제품 표면은 터미널 CLI와 headless TypeScript API입니다. 제품 방향과 단계별 수용 조건은 [멀티 LLM 워크플로우 엔진 기획서](./docs/product/multi-llm-workflow-engine-plan.md)에 정리되어 있습니다.
 
----
+## 현재 상태
 
-## What's new in v0.2
+이 저장소는 멀티 LLM 워크플로우 엔진으로 전환 중입니다. 아래 구분을 기준으로 기능을 해석해 주세요.
 
-v0.2 turns the v0.1 "type a goal, get code" loop into a **PRD-driven** flow you can review before coding starts, with a Lovable-style 3-panel UI that streams progress in real time. Strictly additive — every v0.1 happy path still works untouched (KR5: zero v0.1 regression).
+| 상태          | 의미                                                                  |
+| ------------- | --------------------------------------------------------------------- |
+| **사용 가능** | 현재 코드 경로와 테스트가 존재하며 터미널에서 호출할 수 있음          |
+| **부분 구현** | 데이터 구조나 명령 표면은 있으나 신뢰성 또는 연결 작업이 남아 있음    |
+| **계획**      | 제품 계약과 수용 조건이 정의되었으나 아직 현재 기능으로 간주하지 않음 |
 
-### Headline features
+| 영역                    | 상태      | 현재 범위                                                                                                     |
+| ----------------------- | --------- | ------------------------------------------------------------------------------------------------------------- |
+| 터미널 CLI              | 사용 가능 | 실행·목표 정제·상태·event tail·비용·model catalog·체크포인트·중단·위키 질의                                   |
+| Headless API            | 사용 가능 | `Beaver` 파사드로 route, budget, abort signal을 포함한 로컬 실행 시작과 결과 조회                             |
+| 실행 제어               | 사용 가능 | 결정적 상태 머신, task ledger, 작업 의존성, 제한된 재시도, 최종 승인, Ctrl-C abort                            |
+| 공급자 연결             | 사용 가능 | Claude Code CLI와 Codex CLI adapter. Codex 0.144.1 실행 인수와 thread/turn/item JSONL parsing 반영            |
+| 역할·작업별 모델 라우팅 | 사용 가능 | `explicit > task hint > role route > registry default` 순서의 결정적 선택과 `model.route.selected` event      |
+| 모델별 프롬프트         | 사용 가능 | senpi 방식 공통 core + model-family tuning + role prompt 합성, `prompt.resolved`와 SHA-256 hash 기록          |
+| Git 격리                | 부분 구현 | Plan·PRD 모두 task별 worktree, 실제 diff review, 성공 변경 auto-commit·merge 수행. 공통 scheduler 수렴은 남음 |
+| 체크포인트              | 사용 가능 | TTY에서 같은 터미널 입력, SQLite 내구성 저장, 별도 `checkpoints`/`answer` 명령                                |
+| 로그                    | 사용 가능 | append-only event ID cursor 기반 `logs --follow`; terminal run 종료 후 남은 event를 비우고 종료               |
+| 재개                    | 부분 구현 | `resume` 명령은 상태를 `RUNNING`으로 바꾸는 표면만 제공. scheduler replay는 계획                              |
+| 비용과 예산             | 사용 가능 | `MeteredProviderAdapter`와 `BudgetManager`가 run/task 비용을 기록하고 `--budget`의 남은 cap을 호출에 적용     |
+| 병렬 예산 예약          | 부분 구현 | invocation 전 잔액 검사는 있으나 동시에 시작하는 호출 사이의 원자적 reservation은 남음                        |
+| review evidence         | 부분 구현 | 실제 Git diff 수집과 fail-closed reviewer는 연결됨. 자동 test/build evidence bundle은 남음                    |
+| 범용 워크플로우 DSL     | 계획      | 버전 고정 graph, node attempt, durable scheduler resume, 조건, bounded map                                    |
 
-- **PRD Composer + Confirm Gate** — Refiner output renders as an 8-section markdown PRD inside the app. You read it, edit it, hit Approve. Only then does coding start. Frozen as `<workspace>/.beaver/prd.md` + `PROMPT.md` so any external coder agent can pick up where Beaver left off.
-- **Multi-task dispatcher driven by the PRD checklist.** Every `- [ ]` item in your `## Acceptance` becomes one task; the dispatcher walks them in order, calls the coder, runs the reviewer, toggles `[ ]` → `[x]` in `prd.md` on pass. Caps at 3 attempts per task before escalating.
-- **Real reviewer with strict JSON contract** (`pass` / `fail` + `retry_hint`). The hint feeds the next coder attempt's prompt so the agent knows what the reviewer wanted. Drop the reviewer with `--always-accept` for v0.1 parity.
-- **3-panel Lovable layout.** Chat (left) | PRD (center) | Live (right). Drag-resizable, widths persist. Live pane carries the Phase Timeline, virtualized log streamer, and a running tokens / USD counter against your budget cap.
-- **Local-only KR metrics.** `<workspace>/.beaver/metrics.jsonl` tracks PRD-confirm latency (KR1), confirm-to-finish latency (KR2), and v0.1 regression flag (KR5). No telemetry, no network calls.
+문서에서 **계획**으로 표시된 항목은 구현이 완료되었다는 의미가 아닙니다.
 
-### What stayed the same
+## 빠른 시작
 
-- v0.1 sequential / parallel-worktree dispatch, sandbox classifier, reviewer escalation, plan-approval checkpoint (Sprint A), and the wiki-hint surface (Sprint C). Sidecar still spawns `claude` / `codex` CLIs; no new auth, no new LLM client.
+### 준비물
 
-### Migration from v0.1
+- Node.js 22.6 이상
+- pnpm 10 이상
+- Git
+- 다음 중 하나 이상을 설치하고 로그인
+  - [Claude Code CLI](https://docs.anthropic.com/en/docs/claude-code)
+  - [Codex CLI](https://github.com/openai/codex)
 
-Forward-only SQLite migrations 002–005 add `prd_runs`, `prd_tasks`, `log_lines`, `cost_ticks`. They are idempotent — pointing v0.2 at an existing `.beaver/beaver.db` just adds the new tables. **No v0.1 table is touched.**
-
-### v0.2 quickstart
-
-1. Install the v0.2 desktop bundle (Win MSI / NSIS, mac DMG, Linux AppImage from the Releases page).
-2. Open the app, pick your project folder, type a one-line goal in the Chat pane.
-3. Watch the PRD pane fill in. Edit it (saved every 500 ms) until you're happy.
-4. Approve the goal-refinement card. The dispatcher takes over — task by task, you'll see `- [ ]` flip to `- [x]` in real time.
-5. Approve the final-review card when you're done.
-
-To run from the CLI:
-
-```bash
-beaver run --no-server "add /health and /version endpoints"
-# or, to skip the reviewer (v0.1 parity):
-beaver run --no-server --always-accept "..."
-```
-
----
-
-## What's new in v0.1.1
-
-A focused polish pass that turned v0.1's "it works" into a Lovable-grade desktop experience while landing the multi-task execution model we'd been deferring.
-
-### Headline features
-
-<!-- TODO: replace with a real screenshot of the Bento + cost breakdown panel -->
-
-![Status panel — Bento + Spend by phase](docs/screenshots/status-panel.png)
-
-- **Multi-task INTEGRATING with parallel worktrees.** `BEAVER_MAX_PARALLEL_TASKS=5` by default. Each task runs in `.beaver/worktrees/<runId>/<taskId>` on its own branch, with strict `dependsOn` (a child waits until its parents have _integrated_, not just finished). Sequential mode (`=1`) keeps the v0.1 single-worktree path bit-for-bit.
-- **Real reviewer agent** with three verdicts: `accept` / `retry` (capped at 1) / `escalate` (posts a checkpoint).
-- **Live diff preview** before final-review approval — see what the agent did in unified-diff form.
-- **Resume UI** — runs left mid-flight on app close are surfaced in a banner so you can pick them up or abort.
-- **Spend-by-phase breakdown** in the Bento. SQLite `json_extract` correlates each cost row with the most recent `state.transition` event, so you see exactly how much each FSM phase cost.
-- **Strengthened sandbox classifier**: 22 patterns total. New: `dd of=/dev/sd*`, `> /etc/`, `mkfs|fdisk|parted|wipefs`, `chmod 777`, `eval $(curl …)`, `base64 -d | sh`.
-
-### UI polish
-
-<!-- TODO: replace with screenshots of: onboarding dialog, wiki browse, help dialog -->
-
-![Onboarding dialog](docs/screenshots/onboarding.png) ![Wiki browse](docs/screenshots/wiki-browse.png)
-
-- **First-run onboarding** — 3-step welcome dialog (explain → pick workspace → first goal). Skipped on subsequent launches.
-- **Live progress indicators** — pulsing accent dot on the StateBadge for non-terminal states and on AgentCard rows that are currently running.
-- **Skeleton primitives + lovable empty states** — reusable `<SkeletonLine />` / `<SkeletonBlock />` / `<SkeletonParagraph />`; new empty states for the runs sidebar and the checkpoint panel.
-- **Cmd / Ctrl + K** — universal "jump to wiki" that works even from inside the goal box.
-- **Terminal-state animations** — celebrate-bounce on `COMPLETED`, shake on `FAILED` / `ABORTED`. `motion-safe:` only.
-- **Wiki Browse tab** — page tree + reveal-in-explorer (opens `.beaver/wiki/` in the OS file manager so you can edit pages with your preferred markdown editor).
-- **Privacy-first telemetry consent** — toggle in the Help dialog. Off by default; v0.1.x doesn't send anything yet.
-- **Korean i18n** — onboarding renders in Korean for users on a Korean browser. Override toggle in the Help dialog (English / 한국어).
-
-### Sprint trail
-
-| Sprint | Headline                                        |
-| ------ | ----------------------------------------------- |
-| 1-A    | Real reviewer agent (accept / retry / escalate) |
-| 1-B    | Diff preview UI on the final-review panel       |
-| 1-C    | Resume UI for crashed / closed-mid-run flows    |
-| 1-D    | Cost dashboard breakdown by phase               |
-| 2-A    | Multi-task INTEGRATING with parallel worktrees  |
-| 2-B    | Sandbox classifier strengthening (+6 patterns)  |
-| 2-C    | Wiki browse + reveal-in-explorer                |
-| 3-A    | First-run onboarding                            |
-| 3-B    | Live progress indicators                        |
-| 3-C    | Skeleton primitives + empty states              |
-| 3-D    | Keyboard UX (Cmd/Ctrl+K)                        |
-| 3-E    | Terminal-state animations                       |
-| 4-A    | Telemetry consent scaffold                      |
-| 4-B    | i18n Korean (onboarding + help dialog)          |
-
-Every sprint passed the same gate suite: `tsc --noEmit` · `eslint` · `prettier --check` · `vitest run` · `cargo fmt --check` · `cargo clippy -- -D warnings` · `cargo test`. `main` was kept green via fast-forward merges from `dev/phase*` branches.
-
----
-
-## Why Beaver?
-
-Most "AI agents" are fragile chat wrappers. Beaver is a deterministic **state machine** that spawns specialized LLM agents (planner / coder / reviewer / summarizer) inside isolated git worktrees, gates every shell call through a sandbox classifier, and writes every transition to a WAL-mode SQLite ledger so runs survive crashes.
-
-**Bias:** strong, lightweight guardrails. Hallucination-resistant by construction — agents can only see their own worktree, can only spend a fixed USD cap, and can only run shell commands that pass the policy classifier.
-
-## Purpose (Definition of Done — v0.1)
-
-A user types one goal:
-
-```
-node --import=tsx packages/cli/src/bin.ts run --no-server "Build a TypeScript TODO app with auth"
-```
-
-…or **double-clicks the desktop launcher**, and Beaver:
-
-1. Plans the work as a versioned DAG of tasks
-2. Spawns specialized agents (each in its own git worktree, on its own branch)
-3. Drives them through coding / patching / review loops automatically
-4. Surfaces progress at well-defined checkpoints (plan approval, budget exceeded, merge conflict, final review)
-5. Reports completion with a `final-report.md` and the merged repository
-
-The 5 v0.1 exit criteria — all satisfiable on a fresh checkout:
-
-- ✅ `beaver init && beaver run "<goal>"` succeeds end-to-end
-- ✅ The run produces a valid plan (passes `PlanSchema.safeParse`) and ≥1 committed branch
-- ✅ Aborting + `beaver resume <run-id>` recovers the run from disk
-- ✅ A run that exceeds the per-run USD cap **pauses** with a `budget-exceeded` checkpoint (never silently overspends)
-- ✅ Every state transition is visible as a row in the `events` table
-
----
-
-## Architecture (seven layers)
-
-```
-┌──────────────────────────────────────────────────────────────┐
-│  Entry Layer            beaver CLI    │   Desktop (Tauri)*   │
-│                         /beaver slash command (plugin)       │
-├──────────────────────────────────────────────────────────────┤
-│  Renderer (React)       Bento status · Checkpoints · Plan    │
-│                         Logs · Final review · Wiki · Help    │
-├──────────────────────────────────────────────────────────────┤
-│  Orchestrator           PLANNING → EXECUTING → REVIEWING     │
-│  (the "meta-agent")     → FINAL_REVIEW_PENDING → COMPLETED   │
-│                         FSM-driven, LLM sub-decisions        │
-├──────────────────────────────────────────────────────────────┤
-│  Agent Runtime          Lifecycle · Worktree binding         │
-│                         Stall watchdog · Cost/budget guard   │
-├──────────────────────────────────────────────────────────────┤
-│  Provider Adapters      ClaudeCodeAdapter │ CodexAdapter     │
-│                         Auto-fallback on usage-limit         │
-├──────────────────────────────────────────────────────────────┤
-│  Workspace & State      Git worktrees · SQLite (WAL)         │
-│                         10 tables · 9 typed DAOs             │
-├──────────────────────────────────────────────────────────────┤
-│  Feedback Channel       Terminal prompts · Desktop UI        │
-│                         Notifications · Wiki hints           │
-└──────────────────────────────────────────────────────────────┘
-                                              * Tauri shell: 4D.1 in progress
-```
-
-Full layer docs: [`docs/architecture/overview.md`](./docs/architecture/overview.md).
-
-### Locked decisions (D1–D17)
-
-See [`docs/decisions/locked.md`](./docs/decisions/locked.md). Highlights:
-
-- **D1** TypeScript on Node ≥ 22.6 LTS (built-in `node:sqlite` + `--experimental-strip-types`)
-- **D4** Workspace = git worktrees + SQLite. `events` is the system of record; everything else is a materialized view
-- **D6** Deterministic top-level FSM + LLM sub-decisions inside each state
-- **D9** Sandbox: hard-deny / require-confirmation / allow + worktree write boundary
-- **D10** Bounded parallel (5) · max 2 retries · CLI-only providers · 120 s stall watchdog
-- **D14** Wiki system: LLM-maintained markdown KB at `<config>/wiki/`, suggest-only
-- **D15** Agent baseline: bundled `AGENT_BASELINE.md` injected as the first layer of every agent's system prompt
-- **D16** App UI tech stack: React + Vite + Tailwind, hash-routed SPA
-- **D17** Desktop shell: **Tauri v2** wrapping the React UI from Phase 4U, with a bundled Node sidecar. Self-signed cert, GitHub Releases, `node-sea` sidecar (Phase 4D.0 lock)
-
----
-
-## Installation
-
-Prerequisites:
-
-- **Node ≥ 22.6** ([nodejs.org](https://nodejs.org/))
-- **pnpm ≥ 10** ([pnpm.io](https://pnpm.io/))
-- **git**
-- **Claude Code CLI** (`npm i -g @anthropic-ai/claude-code`)
-- **Codex CLI** (`npm i -g @openai/codex`)
-- **Rust + Cargo** (only for desktop builds — [rustup.rs](https://rustup.rs/))
+### 소스에서 실행
 
 ```bash
-git clone https://github.com/ashmoonori-afk/Beaver-AI-Dev.git
-cd Beaver-AI-Dev
-pnpm install
+git clone https://github.com/ashmoonori-afk/Beaver-AI.git
+cd Beaver-AI
+pnpm install --frozen-lockfile
+pnpm check
 ```
 
----
-
-## Execution
-
-Four equivalent ways to run a goal — pick whichever fits your workflow.
-
-### 1. Desktop app (Phase 4D — replaces the .bat launcher)
-
-The Tauri-based desktop shell wraps the redesigned bento UI in a native Win64 / macOS / Linux executable. Double-click to launch — no terminal, no browser tab.
+작업할 Git 저장소로 이동한 뒤 Beaver를 초기화하고 목표를 실행합니다.
 
 ```bash
-# Dev mode (auto-reloads on file change):
-pnpm --filter @beaver-ai/desktop tauri dev
-
-# Production build (Win64 .msi + .exe / macOS .dmg / Linux .AppImage):
-pnpm --filter @beaver-ai/desktop tauri build
+cd /path/to/your-repository
+/path/to/Beaver-AI/packages/cli/dist/beaver init
+/path/to/Beaver-AI/packages/cli/dist/beaver run "health check endpoint를 추가하고 테스트해줘"
 ```
 
-The 4D.1 sprint scaffolds the shell + Windows installer. The 4D.2 sprint replaces the in-process mock transports with real Tauri `invoke` commands (CLI sidecar). Until 4D.2 lands the desktop UI runs against the demo fixtures.
+Windows에서는 같은 위치의 `beaver.cmd`를 사용합니다. `pnpm check` 또는 `pnpm build`가 `dist/` 실행 파일을 만들며, 이 실행 파일은 호출한 현재 디렉터리를 대상 저장소로 유지합니다.
 
-### 2. Double-click launcher (legacy, terminal)
+Beaver는 대상 저장소의 `.beaver/` 아래에 SQLite 원장, PRD, 작업 공간, 위키 등 실행 상태를 저장합니다. 이 디렉터리는 프로젝트별 로컬 상태이므로 팀 정책에 맞게 Git 추적 여부를 결정하세요.
 
-The Phase 0 launcher scripts are kept while 4D rolls out — they prompt for a goal in a terminal and shell out to the CLI. Once the Tauri build is signed and shipped, these will be replaced.
+### 저장소 루트의 실행 스크립트
 
-| Platform | File                                         |
-| -------- | -------------------------------------------- |
-| Windows  | `Start-Beaver.bat`                           |
-| macOS    | `Start-Beaver.command` (chmod +x first time) |
-| Linux    | `Start-Beaver.sh` (chmod +x first time)      |
+Beaver 소스 저장소에서는 운영체제별 스크립트로 같은 CLI를 실행할 수 있습니다.
 
-### 3. Claude Code plugin
+| 운영체제               | 실행                                              |
+| ---------------------- | ------------------------------------------------- |
+| macOS                  | `./Start-Beaver.command` 또는 `./Start-Beaver.sh` |
+| Linux                  | `./Start-Beaver.sh`                               |
+| Windows PowerShell     | `.\Start-Beaver.ps1`                              |
+| Windows Command Prompt | `Start-Beaver.bat`                                |
 
-```
-.claude-plugin/
-├── plugin.json
-├── skills/
-│   ├── beaver-runner.md       # auto-discovered when user asks Claude to "run beaver"
-│   └── beaver-wiki-ask.md     # natural-language wiki Q&A
-└── commands/
-    └── beaver.md              # /beaver <goal> slash command
-```
-
-Drop the `.claude-plugin/` directory into Claude Code's plugin path. Then in any Claude Code session:
-
-```
-/beaver Build a TypeScript TODO app with auth
-```
-
-Or just ask Claude in plain English ("can you run beaver on this?") and the `beaver-runner` skill auto-activates.
-
-### 4. CLI (terminal)
+인수 없이 실행하면 목표를 한 줄로 입력받습니다. CLI 인수를 그대로 넘길 수도 있습니다.
 
 ```bash
-node --import=tsx packages/cli/src/bin.ts <subcommand>
+./Start-Beaver.sh status
+./Start-Beaver.sh run "실패한 결제 테스트를 진단하고 최소 수정해줘"
 ```
 
-| Subcommand                                    | Purpose                                                               |
-| --------------------------------------------- | --------------------------------------------------------------------- |
-| `init`                                        | Set up `.beaver/` (refuses non-git directories; pings claude + codex) |
-| `run --no-server "<goal>"`                    | Start a new run (one active run per project)                          |
-| `status`                                      | Current state + plan version + spent USD + open checkpoints           |
-| `logs --follow`                               | Tail the events table                                                 |
-| `checkpoints`                                 | List pending checkpoints                                              |
-| `answer <id> approve\|reject\|comment <text>` | Reply to a checkpoint                                                 |
-| `resume <run-id>`                             | Recover a paused / crashed run from disk                              |
-| `abort <run-id>`                              | Stop a run                                                            |
+이 스크립트는 Beaver 소스 저장소 자체를 기준으로 동작합니다. 다른 저장소를 대상으로 실행할 때는 앞의 `packages/cli/dist/beaver` 절대 경로 형식을 사용하세요.
 
----
+## 터미널 워크플로우
 
-## UI surface (Phase 4U — shipped)
-
-Six panels behind hash routes (`#status`, `#checkpoints`, `#plan`, `#logs`, `#review`, `#wiki`). React + Vite + Tailwind, dark by default, single-accent palette (emerald), 4U.6 a11y polish (axe-core gated):
-
-| Panel              | Purpose                                                                                                                                                                                                                                            |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Status (Bento)** | 4-card grid (state · spent vs cap · elapsed · open checkpoints) + agents row. Empty state shows the GoalBox                                                                                                                                        |
-| **Checkpoints**    | Per-kind cards: plan-approval / risky-change / final-review (Approve/Comment/Reject), goal-clarification / merge-conflict / escalation (free-form), budget-exceeded (Stop / Increase / Continue once). Wiki `[hint]` line above body when relevant |
-| **Plan**           | Latest-version card + version dropdown; older versions dim the rest of the screen                                                                                                                                                                  |
-| **Logs**           | Virtualized event list (`@tanstack/react-virtual`) + level filter chips + `--json` NDJSON toggle                                                                                                                                                   |
-| **Review**         | Hero card: branches (BranchPill, copy-on-click) + diff-stat sparklines + `final-report.md` (sanitized via `react-markdown` + `rehype-sanitize`). Approve / Discard with confirm modal                                                              |
-| **Wiki**           | Single textarea Q&A — `useAskWiki` hook (debounced 250 ms) + citations panel. Empty-wiki short-circuit                                                                                                                                             |
-
-Keyboard shortcuts: `r` status · `c` checkpoints · `p` plan · `l` logs · `v` review · `w` wiki · `?` help dialog · `Esc` close any modal.
-
-Per-run snapshot flow uses 6 single-shape data hooks (`useRunSnapshot`, `useCheckpoints`, `useEvents`, `usePlanList`, `useFinalReview`, `useAskWiki`) each with an injectable transport. Browser builds use mock transports; the Tauri shell (4D.2) swaps them for `invoke()` calls without touching components.
-
----
-
-## Wiki — natural-language Q&A across runs
-
-Beaver maintains a structured markdown knowledge base at `<userConfigDir>/wiki/` that compounds across runs. Page set: `index.md`, `log.md`, `user-profile.md`, `projects/<slug>.md`, `decisions/<run-id>.md`, `patterns/<slug>.md`.
-
-Programmatic:
-
-```ts
-import { askWiki, ClaudeCodeAdapter, openDb } from '@beaver-ai/core';
-
-const db = openDb({ path: '.beaver/beaver.db' });
-const adapter = new ClaudeCodeAdapter({ db });
-
-const { answer, sourcePages } = await askWiki({
-  wikiRoot: '~/.config/beaver/wiki',
-  question: 'what did we decide last about auth?',
-  adapter,
-});
+```mermaid
+flowchart LR
+    A["goal"] --> B["refine / plan"]
+    B --> C["human checkpoint"]
+    C --> D["isolated task execution"]
+    D --> E["evidence review"]
+    E -->|retry| D
+    E --> F["integration"]
+    F --> G["final approval"]
+    G --> H["completed run"]
 ```
 
-From inside Claude Code (via the bundled skill): just ask in English. The `beaver-wiki-ask` skill returns the answer + the `decisions/*.md` page citations.
+일반적인 흐름은 다음과 같습니다.
 
-Two entry points:
+1. `beaver init`으로 대상 저장소의 로컬 원장을 준비합니다.
+2. `beaver run "<goal>"`로 실행을 시작합니다.
+3. TTY에서 실행하면 승인 checkpoint가 같은 터미널에 표시됩니다. `answer>` prompt에 허용 응답을 입력합니다.
+4. 실행 중 `beaver status`, `beaver logs --follow`, `beaver costs`로 task, event, 비용을 조회할 수 있습니다.
+5. 필요하면 Ctrl-C로 현재 provider와 checkpoint wait에 abort signal을 보내거나 `beaver abort <run-id>`로 중단합니다.
 
-- `queryWiki({ wikiRoot, kind, context })` — structured (used internally to attach `[hint]` lines above `plan-approval` / `risky-change-confirmation` checkpoints)
-- `askWiki({ wikiRoot, question, adapter })` — free-form natural language with citation grounding
+checkpoint는 계속 SQLite에 저장되므로 다른 터미널의 `beaver checkpoints`와 `beaver answer`도 사용할 수 있습니다. 다만 일반 실행에서는 같은 터미널의 대화형 loop가 이를 직접 처리합니다.
 
----
-
-## Guardrails (always on)
-
-| Layer                     | Mechanism                                                                                                                                                                     |
-| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Shell call classification | 16 named regex patterns + path-aware `cd / && rm -rf .` resolver. Hard-deny / require-confirmation / allow before every `agent.shell` event                                   |
-| Per-agent USD cap         | Default $1; soft-warn at 70 %, hard-kill at 100 %                                                                                                                             |
-| Per-task USD cap          | Default $3; refuses to spawn next agent if a retry would exceed                                                                                                               |
-| Per-run USD cap           | Default $20; hard-cap pauses run + posts `budget-exceeded` checkpoint (`stop` / `increase` / `continue-once`)                                                                 |
-| Worktree write boundary   | Agent writes outside its `git worktree` flagged → require-confirmation. Codex shim bypass (absolute paths) caught by post-run filesystem audit (`agent.shell.bypass-attempt`) |
-| Provider fallback         | Claude usage-limit / rate-limit / quota → auto-retry on Codex (and vice-versa). Anti-loop guard. `BEAVER_NO_FALLBACK=1` to opt out                                            |
-| Crash recovery            | WAL-mode SQLite. Every state transition is an append-only event. `beaver resume <run-id>` replays                                                                             |
-| Hang detection            | Wall-clock per role (planner 5 min … coder 30 min) + 120 s output-stall watchdog                                                                                              |
-| Hook fail-closed          | Sandbox hook errors (DB unreachable, etc.) return `deny` — never fail-open                                                                                                    |
-| UI a11y                   | axe-core gated in CI on every panel + dialog (4U.6 review gate)                                                                                                               |
-
----
-
-## Repo structure
-
-```
-.
-├── .claude-plugin/                # Claude Code plugin manifest + skills + commands
-├── Start-Beaver.{bat,command,sh}  # legacy launcher scripts (replaced by Tauri shell in 4D.1)
-├── docs/                          # architecture + decisions + models + planning
-│   ├── INDEX.md                   # documentation map
-│   ├── architecture/              # 7-layer architecture
-│   ├── decisions/locked.md        # D1–D17
-│   ├── models/                    # cost-budget, plan-format, sandbox-policy, ...
-│   └── planning/devplan/          # phase 0–4D sprint specs + sprint-log.md
-└── packages/
-    ├── core/                      # @beaver-ai/core
-    │   └── src/
-    │       ├── types/             # zod schemas (provider, plan, budget, ...)
-    │       ├── plan/              # PlanSchema + DAG cycle helper
-    │       ├── budget/            # USD cap schema + cost helper
-    │       ├── workspace/         # SQLite + 9 DAOs
-    │       ├── sandbox/           # classifier + classify-cli
-    │       ├── providers/
-    │       │   ├── _shared/       # spawn + kill (reused by both adapters)
-    │       │   ├── claude-code/   # adapter + parse + protocol + hook
-    │       │   ├── codex/         # adapter + parse + protocol + shim + audit
-    │       │   └── _test/         # mock-cli + JSON fixtures
-    │       ├── orchestrator/      # FSM + loop + LLM sub-decisions + provider fallback
-    │       ├── agent-runtime/     # worktree + lifecycle + stall watchdog
-    │       ├── agent-baseline/    # AGENT_BASELINE.md + role addenda + render
-    │       ├── feedback/          # checkpoint primitive + wiki-query
-    │       └── wiki/              # bootstrap + ingest + askWiki / queryWiki
-    ├── cli/                       # @beaver-ai/cli — bin.ts + commands + renderers
-    ├── server/                    # @beaver-ai/server (Fastify, --server mode)
-    ├── webapp/                    # @beaver-ai/webapp — Phase 4U React UI
-    │   └── src/
-    │       ├── components/        # Bento, AgentCard, Cost/State/Elapsed,
-    │       │                      # CheckpointCard, CheckpointPanel,
-    │       │                      # PlanPanel, LogsPanel, ReviewPanel,
-    │       │                      # WikiSearch, HelpDialog, ModalShell, ...
-    │       ├── checkpoints/       # per-kind body modules + actions + registry + HintLine
-    │       ├── hooks/             # 6 single-shape data hooks + 6 mock transports
-    │       ├── lib/               # buttonClasses + cn() utility
-    │       └── styles/            # tokens + reduced-motion media query
-    ├── desktop/                   # @beaver-ai/desktop — Phase 4D Tauri shell (4D.1)
-    │   └── src-tauri/             # Rust crate + tauri.conf.json + capabilities
-    └── beaver-ai/                 # the published meta-package (Beaver class)
-```
-
----
-
-## Development
+stdin이 TTY가 아닌 CI, pipe, background 실행은 실수로 승인을 건너뛰지 않도록 기본적으로 시작을 거부합니다. 사람의 모든 review gate를 자동 승인할 의도가 명확할 때만 `--auto-approve`를 사용하세요.
 
 ```bash
-pnpm install
-pnpm test                                                         # 903 tests (132 files)
-pnpm lint                                                         # eslint flat config
-pnpm format:check                                                 # prettier
-pnpm -r exec tsc --noEmit                                         # strict TS
-pnpm dlx madge@latest --circular packages --extensions ts,tsx     # 0 cycles
-pnpm --filter @beaver-ai/webapp build                             # ≤ 250 KB gz
+# 대화형 실행
+beaver run --budget 5 "결제 모듈의 실패 테스트를 고쳐줘"
 
-# Rust gates (desktop crate):
-( cd packages/desktop/src-tauri && cargo fmt --check )
-( cd packages/desktop/src-tauri && cargo clippy --all-targets -- -D warnings )
-( cd packages/desktop/src-tauri && cargo test )
+# non-TTY 자동화: reviewer 자체를 생략하지는 않지만 사람 checkpoint를 자동 승인
+beaver run --auto-approve --budget 5 "문서 링크를 검증해줘" </dev/null
 ```
 
-Sprint conventions in [`docs/planning/devplan/conventions.md`](./docs/planning/devplan/conventions.md). Every sprint must pass three exit gates: **spaghetti** (architectural integrity) · **bug** (functional verification) · **review** (D15 baseline applied to ourselves).
+## CLI 명령
 
-Phase 4U review pass (W.8) ran 5 parallel multi-perspective reviews (spaghetti, security, bug/edge, test coverage, architecture) and applied the HIGH/MEDIUM findings before proceeding to 4D. DoD verified by 5x consecutive `pnpm test` runs (0 flakes).
+개발 체크아웃에서는 아래 예시의 `beaver`를 `pnpm beaver`로 바꿔 실행할 수 있습니다. pnpm 10에서는 인수 앞에 별도의 `--`를 넣지 않습니다.
 
-Sprint history in [`docs/planning/devplan/sprint-log.md`](./docs/planning/devplan/sprint-log.md).
+| 명령                                              | 설명                                                                        | 상태                             |
+| ------------------------------------------------- | --------------------------------------------------------------------------- | -------------------------------- |
+| `beaver init`                                     | 현재 Git 저장소에 `.beaver/`와 SQLite schema를 초기화하고 provider CLI 확인 | 사용 가능                        |
+| `beaver run "<goal>"`                             | 새 TTY 실행과 같은 터미널 checkpoint loop 시작. 프로젝트당 활성 실행 하나   | 사용 가능                        |
+| `beaver run --replace-active "<goal>"`            | 기존 활성 실행을 중단하고 새 실행 시작                                      | 사용 가능                        |
+| `beaver run --provider <provider> "<goal>"`       | 모든 invocation의 provider를 `claude-code` 또는 `codex`로 명시              | 사용 가능                        |
+| `beaver run --model <model> "<goal>"`             | 정확한 model override. `--provider`와 함께 사용할 수 있음                   | 사용 가능                        |
+| `beaver run --profile <profile-id> "<goal>"`      | registry profile override. `--provider`/`--model`과 함께 사용할 수 없음     | 사용 가능                        |
+| `beaver run --budget <usd> "<goal>"`              | 양수 USD run budget cap 설정                                                | 사용 가능                        |
+| `beaver run --auto-approve "<goal>"`              | non-TTY 실행을 허용하고 사람 checkpoint 자동 승인                           | 사용 가능, 자동화 전용           |
+| `beaver run --auto-approve-final-review "<goal>"` | 기존 호출 호환 flag. 현재 실행 경로에서는 `--auto-approve`처럼 처리         | 사용 가능, 자동화 전용           |
+| `beaver run --always-accept "<goal>"`             | PRD 작업 reviewer 자체를 생략                                               | 사용 가능, 진단용 탈출구         |
+| `beaver refine "<goal>"`                          | 구조화된 목표 정제 결과를 JSON으로 출력                                     | 사용 가능                        |
+| `beaver status`                                   | 최근 run의 실제 running/total task, 누적 비용, checkpoint 표시              | 사용 가능                        |
+| `beaver logs [run-id] [--json]`                   | event 원장을 일반 텍스트 또는 NDJSON으로 출력                               | 사용 가능                        |
+| `beaver logs [run-id] --follow [--json]`          | ID cursor 이후 event를 polling하고 terminal 상태의 잔여 event까지 출력      | 사용 가능                        |
+| `beaver costs [run-id] [--json]`                  | provider/model별 call, token, USD와 budget 잔액 출력                        | 사용 가능                        |
+| `beaver models [--json]`                          | 등록 profile, provider/model/family, default, prompt preset 출력            | 사용 가능                        |
+| `beaver checkpoints [run-id]`                     | 대기 중인 checkpoint 표시                                                   | 사용 가능                        |
+| `beaver answer <id> <response>`                   | checkpoint에 응답                                                           | 사용 가능                        |
+| `beaver resume <run-id>`                          | 중단된 run 상태를 `RUNNING`으로 변경                                        | 부분 구현: scheduler replay 없음 |
+| `beaver abort <run-id>`                           | run을 `ABORTED`로 변경                                                      | 사용 가능                        |
+| `beaver wiki ask "<question>"`                    | 프로젝트 로컬 wiki를 질의하고 출처 문서를 JSON으로 출력                     | 사용 가능                        |
 
----
+모든 명령에는 전역 `--no-color`를 사용할 수 있습니다.
 
-## Phase status
+### 실행 예시
 
-| Phase              | Status     | Notes                                                                    |
-| ------------------ | ---------- | ------------------------------------------------------------------------ |
-| 0 — Foundations    | ✅ shipped | repo · core types · DAO · sandbox                                        |
-| 1 — Providers      | ✅ shipped | Claude Code adapter + Codex adapter + auto-fallback + PreToolUse hook    |
-| 2 — Orchestrator   | ✅ shipped | FSM + agent runtime + budget guard                                       |
-| 3 — CLI            | ✅ shipped | `init` / `run` / `status` / `logs` / `checkpoints` / `answer` / `resume` |
-| 4 — Server         | ✅ shipped | Fastify + SSE (legacy `--server` mode)                                   |
-| 4U — UI redesign   | ✅ shipped | W.1–W.7 + W.8 review pass                                                |
-| 4D — Desktop shell | ✅ shipped | 4D.1 scaffold + W.12 transports + 4D.7 bundled Node + 4D.8 GA            |
-| 5 — Wiki           | ✅ shipped | bootstrap + ingest + askWiki + queryWiki + browse UI (v0.1.1 2-C)        |
-| 6 — MVP exit       | ✅ shipped | integration loop + audit + packaging (Claude plugin manifest)            |
-| v0.1.1             | ✅ shipped | 14 sprints — see "What's new in v0.1.1" above                            |
+```bash
+# 따옴표를 사용하면 셸에 상관없이 목표 경계가 명확합니다.
+beaver run "TypeScript 타입 오류를 고치고 관련 회귀 테스트를 추가해줘"
 
----
+# 사용 가능한 profile과 prompt preset을 먼저 확인합니다.
+beaver models
+beaver models --json
 
-## What's deferred to v0.2
+# 명시적 route와 run budget을 적용합니다.
+beaver run --provider codex --model codex --budget 4 "SQLite migration을 점검해줘"
+beaver run --profile claude-code/sonnet-4.6 --budget 6 "인증 경계를 review해줘"
 
-- **Tauri 4D.2–4D.5** — invoke wiring for the 6 transports, signed Win64 .msi installer, macOS .dmg notarization, Linux .AppImage, file association
-- **Light-mode theme** (4U.7) — Tailwind tokens are dark-only by default; light theme deferred to tail
-- **Adapter base-class refactor** — ClaudeCodeAdapter and CodexAdapter share ~80 lines of run-loop structure. Will extract `runProviderLoop(adapter, providerSpec)` once a 3rd adapter exists
-- **Real-LLM integration test gate** — current tests use mock-cli for determinism; CI does not spend USD
-- **OS-level sandbox** (`sandbox-exec` on macOS, `bubblewrap` on Linux) — Codex shim is "audited policy boundary, not a hard sandbox" (per D9). v0.2 hardening adds the OS layer
+# LLM 기반 목표 정제와 계획을 켭니다.
+BEAVER_REFINER=llm BEAVER_PLANNER=llm beaver run "인증 모듈을 정리해줘"
 
----
+# 실행 event와 비용을 추적합니다.
+beaver logs r-example --follow --json
+beaver costs r-example
+beaver costs r-example --json
+```
 
-## License
+## 체크포인트
 
-MIT — see commit history for contributor list (Co-Authored-By Claude Opus 4.7).
+체크포인트는 사람이 확인하기 전 실행을 진행하지 않아야 하는 지점을 SQLite에 내구성 있게 기록합니다.
+
+| 종류                        | 용도                                         | 허용 응답                             |
+| --------------------------- | -------------------------------------------- | ------------------------------------- |
+| `goal-clarification`        | 목표의 모호한 부분 질문                      | 비어 있지 않은 자유 입력              |
+| `goal-refinement`           | 정제된 목표 또는 PRD 확인                    | `approve`, `reject`, `comment:<text>` |
+| `plan-approval`             | 실행 전 계획 확인                            | `approve`, `reject`, `comment:<text>` |
+| `risky-change-confirmation` | 위험 변경 승인                               | `approve`, `reject`, `comment:<text>` |
+| `merge-conflict`            | 충돌 해결 방향 요청                          | 비어 있지 않은 자유 입력              |
+| `escalation`                | 재시도 한도나 역할 정책 문제를 사람에게 이관 | 비어 있지 않은 자유 입력              |
+| `final-review`              | 통합 결과 최종 확인                          | `approve`, `reject`, `comment:<text>` |
+| `budget-exceeded`           | 비용 한도 초과 처리                          | `stop`, `increase`, `continue-once`   |
+
+```bash
+beaver checkpoints
+beaver answer cp-example approve
+beaver answer cp-example "comment:공개 API는 유지하고 내부 구현만 변경해줘"
+```
+
+TTY의 같은 터미널 prompt에는 `approve`, `reject`, `comment 설명`처럼 입력할 수 있습니다. `comment 설명`은 내부에서 `comment:설명`으로 정규화되며, 잘못된 응답은 오류를 보여준 뒤 다시 묻습니다.
+
+`--auto-approve`는 사람 checkpoint를 자동 처리하고 `--always-accept`는 PRD reviewer 호출 자체를 생략합니다. 두 flag의 위험은 다르며 반복 가능한 fixture나 격리된 자동화가 아니라면 기본값을 유지하세요.
+
+## 모델 선택과 프롬프트
+
+### 구현된 동작
+
+Model router는 각 invocation과 task retry 때 route를 다시 계산합니다. 후보를 섞어서 추측하지 않고 다음 우선순위에서 처음 존재하는 selector 하나를 사용합니다.
+
+1. `--provider`, `--model`, `--profile` 또는 headless request의 명시적 override
+2. Plan task의 `providerHint` / `modelHint`
+3. 역할별 route
+4. registry global default
+
+높은 우선순위 selector가 잘못되면 낮은 우선순위로 조용히 넘어가지 않고 오류로 종료합니다. 기본 역할 route는 다음과 같습니다.
+
+| 역할                                                        | 기본 profile             |
+| ----------------------------------------------------------- | ------------------------ |
+| `coder`                                                     | `codex/default`          |
+| `planner`, `reviewer`, `tester`, `integrator`, `summarizer` | `claude-code/sonnet-4.6` |
+
+`beaver models`는 현재 내장된 profile과 resolve된 prompt preset을 보여줍니다. 각 선택은 source, role, task, profile, provider, model과 함께 `model.route.selected` event로 기록됩니다. 사용량 한도, rate limit, quota처럼 다른 provider로 회복 가능한 오류는 한 번만 대체 실행하며 `agent.provider.fallback`을 남깁니다.
+
+senpi의 model preset 구조를 참고한 prompt composer도 현재 호출 경로에 연결되어 있습니다.
+
+1. 안정적인 Beaver common execution core를 사용합니다.
+2. model family에 맞는 작은 `tuningSection`을 더합니다.
+3. 예외 preset만 `corePrompt`를 교체할 수 있습니다.
+4. planner, coder, reviewer 등의 role prompt를 합성합니다.
+5. preset은 명시적 값 → profile metadata → family/model matcher 순으로 resolve합니다.
+6. 최종 system prompt의 preset, core override 여부, SHA-256 hash를 `prompt.resolved`에 기록합니다.
+
+### 아직 남은 범위
+
+- 현재 내장 catalog는 Claude Code와 Codex profile에 집중되어 있습니다. 원격 model family 3개와 local/OpenAI-compatible endpoint conformance는 계획입니다.
+- capability, data residency, context fit, 관측 품질, 예상 비용을 이용한 eligibility filter와 score 기반 policy는 아직 범용화되지 않았습니다.
+- immutable catalog/policy snapshot, 전체 prompt component manifest, 암호화 prompt snapshot, `prompt.changed` event는 계획입니다.
+- 병렬 invocation 사이의 원자적 budget reservation과 provider request ID 기반 authoritative cost reconciliation은 더 보강해야 합니다.
+
+상세 수용 조건은 [제품 기획서의 모델 레지스트리와 결정적 라우팅](./docs/product/multi-llm-workflow-engine-plan.md#7-모델-레지스트리와-결정적-라우팅)을 참고하세요.
+
+## 비용과 예산
+
+`--budget <usd>`는 run의 budget cap을 설정하며 생략 시 현재 기본값은 USD 20입니다. 각 provider 호출 앞에서 `BudgetManager`가 run과 task의 남은 금액 중 더 엄격한 cap을 계산해 adapter에 전달합니다. 호출 뒤에는 usage와 rate table을 이용한 비용을 `costs` 및 `cost_ticks` 원장에 기록하고 run/task 누계를 같은 transaction에서 갱신합니다.
+
+```bash
+beaver run --budget 3.50 "작은 API 회귀를 고쳐줘"
+beaver status
+beaver costs
+beaver costs --json
+```
+
+`status`는 원장의 실제 task 수와 비용 합계를 사용합니다. `costs`는 최근 run이 기본이며 run ID를 주면 provider/model별 call 수, input/output token, USD, budget 잔액을 출력합니다.
+
+현재 preflight는 이미 기록된 비용을 기준으로 다음 invocation을 거부합니다. 여러 invocation이 정확히 동시에 시작될 때 예산을 미리 원자적으로 예약하는 기능은 아직 없으므로, 높은 병렬도에서는 각 호출이 시작 시점의 같은 잔액을 볼 수 있습니다. 이 경우의 oversubscription 방지가 다음 신뢰성 작업입니다.
+
+## 설정
+
+주요 환경 변수는 다음과 같습니다.
+
+| 변수                               | 의미                                            |
+| ---------------------------------- | ----------------------------------------------- |
+| `BEAVER_DB`                        | CLI가 사용할 SQLite 경로 재정의                 |
+| `BEAVER_PROVIDER`                  | 실행 공급자를 `claude-code` 또는 `codex`로 고정 |
+| `BEAVER_NO_FALLBACK=1`             | 공급자 대체 실행 비활성화                       |
+| `BEAVER_REFINER=llm`               | LLM 목표 정제 활성화                            |
+| `BEAVER_PLANNER=llm`               | LLM 계획 생성 활성화                            |
+| `BEAVER_REVIEWER=llm`              | LLM reviewer 활성화                             |
+| `BEAVER_MAX_PARALLEL_TASKS=<n>`    | 병렬 작업 수 제한                               |
+| `BEAVER_AUTO_APPROVE_PLAN=1`       | 계획 승인 자동 처리                             |
+| `BEAVER_AUTO_CONFIRM_REFINEMENT=1` | 준비된 목표 정제 결과 자동 확인                 |
+| `BEAVER_ALWAYS_ACCEPT=1`           | PRD reviewer 생략                               |
+| `BEAVER_DISABLE_WIKI_HINTS=1`      | 체크포인트 위키 힌트 비활성화                   |
+| `BEAVER_PARENT_RUN_ID=<id>`        | 후속 실행의 부모 실행 지정                      |
+
+CLI의 `--provider`, `--model`, `--profile`, `--budget`이 있으면 해당 run request에 직접 반영됩니다. `--profile`은 `--provider` 또는 `--model`과 함께 사용할 수 없으며 잘못된 조합이나 알 수 없는 profile은 provider를 호출하기 전에 실패합니다.
+
+공급자별 추가 인수 환경 변수는 디버깅 목적의 탈출구입니다. 정책을 약화할 수 있으므로 자동화에서 고정하기 전에 실제 실행 인수를 감사하세요.
+
+## 저장 구조
+
+기본 프로젝트 상태는 `<repository>/.beaver/`에 생성됩니다.
+
+```text
+.beaver/
+├── beaver.db             # 실행, 이벤트, 체크포인트, 비용 관련 SQLite 원장
+├── prd.md                # 확인된 PRD가 있을 때 생성
+├── PROMPT.md             # 외부 에이전트로 넘길 수 있는 실행 문맥
+├── worktrees/            # 격리 작업 공간
+└── wiki/                 # 프로젝트 로컬 지식 문서
+```
+
+`events`가 실행 감사의 기준 원장입니다. 다른 테이블은 조회에 최적화된 상태 또는 향후 projection으로 취급합니다.
+
+## 아키텍처
+
+```mermaid
+flowchart TB
+    CLI["Terminal CLI"] --> API["beaver-ai headless API"]
+    API --> ORCH["Deterministic orchestrator"]
+    ORCH --> ROUTE["Role / task model router"]
+    ROUTE --> PROMPT["Common core · model tuning · role prompt"]
+    PROMPT --> METER["Metered provider adapter"]
+    METER --> ADAPTERS["Claude Code · Codex adapters"]
+    ORCH --> POLICY["Budget · sandbox · checkpoint policy"]
+    ORCH --> GIT["Git worktrees · integration"]
+    ORCH --> DB["SQLite WAL · append-only events"]
+    METER --> DB
+    DB --> CLI
+```
+
+워크스페이스 구성은 다음과 같습니다.
+
+| 패키지               | 책임                                                                |
+| -------------------- | ------------------------------------------------------------------- |
+| `packages/core`      | 상태 머신, 계획, 작업 실행, 공급자 어댑터, 정책, 체크포인트, SQLite |
+| `packages/beaver-ai` | core를 조립하는 headless `Beaver` API                               |
+| `packages/cli`       | 터미널 명령, 렌더링, 배포용 번들                                    |
+
+## 개발
+
+```bash
+pnpm install --frozen-lockfile
+
+# 소스 CLI
+pnpm beaver --help
+pnpm beaver status
+
+# 전체 품질 게이트
+pnpm check
+```
+
+`pnpm check`는 다음을 순서대로 실행합니다.
+
+1. ESLint
+2. Prettier 검사
+3. 모든 workspace TypeScript 검사
+4. Vitest 테스트
+5. 터미널 CLI 번들
+
+필요한 개별 명령은 `pnpm lint`, `pnpm format:check`, `pnpm typecheck`, `pnpm test`, `pnpm build`입니다.
+
+## 빌드와 릴리스
+
+```bash
+pnpm build
+```
+
+결과는 `packages/cli/dist/`에 생성됩니다.
+
+- `bin.mjs`: 번들된 CLI
+- `node` 또는 `node.exe`: 빌드에 사용한 Node 런타임
+- `beaver` 또는 `beaver.cmd`: 실행 스크립트
+- migrations, rate table, agent baseline, prompt, wiki template 등 런타임 데이터
+
+launcher는 동봉된 Node가 현재 환경에서 실행되면 이를 우선하고, 실행할 수 없으면 `PATH`의 Node로 fallback합니다.
+
+태그 `v*`가 push되면 GitHub Actions가 Windows, Linux, macOS용 터미널 아카이브를 빌드합니다. 각 빌드는 `pnpm check`를 먼저 통과해야 하며 릴리스 초안에 첨부됩니다.
+
+로컬 smoke test 예시:
+
+```bash
+packages/cli/dist/node packages/cli/dist/bin.mjs --help
+packages/cli/dist/beaver --help
+packages/cli/dist/beaver models --json
+```
+
+Windows에서는 `packages\cli\dist\beaver.cmd --help`와 `packages\cli\dist\beaver.cmd models --json`을 사용합니다. smoke는 provider 호출 없이 CLI entry, bundled data, model/prompt registry를 함께 확인합니다.
+
+## 안전 원칙
+
+- 실행 상태 전이는 결정적 코드가 소유합니다. LLM이 상태나 정책을 임의로 만들지 않습니다.
+- 현재 model selector는 명시적 설정, task hint, role, default 순서를 결정적으로 적용하고 선택과 prompt hash를 event로 남깁니다.
+- reviewer는 에이전트 요약 대신 실제 Git diff를 전달받으며 malformed output과 evidence 누락에서 fail closed합니다.
+- 자동 test/build 실행 결과를 포함한 완전한 evidence bundle과 capability/data policy 기반 eligibility filter는 아직 release gate입니다.
+- 재시도, 대체 실행, 병렬성, 비용은 모두 상한이 있어야 합니다.
+- 사람의 승인, 모델 선택, prompt hash, 도구 실행, 비용은 감사 가능한 이벤트로 남아야 합니다.
+- 사용자 소유의 `AGENTS.md`나 `CLAUDE.md`를 자동으로 덮어쓰지 않습니다.
+
+일부 원칙은 아직 목표 계약입니다. 신뢰 경로의 남은 작업과 단계별 release gate는 [제품 기획서](./docs/product/multi-llm-workflow-engine-plan.md)를 참고하세요.
+
+## 기여
+
+변경 전 관련 테스트를 먼저 확인하고, 동작 변경에는 회귀 테스트를 추가해 주세요. 제출 전 `pnpm check`를 실행하고 다음을 PR 설명에 남기는 것을 권장합니다.
+
+- 변경한 실행 계약
+- 실행한 검증 명령과 결과
+- 새 이벤트, 환경 변수, migration 여부
+- 예산·정책·재개·provider fallback에 미치는 영향
+
+## 라이선스
+
+MIT

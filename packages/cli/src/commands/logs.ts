@@ -4,19 +4,15 @@
 // is deferred (sqlite has no built-in notify; busy-loop polling is fine for
 // a single-user CLI).
 
-import path from 'node:path';
-
 import { Command } from 'commander';
 
-import { listEventsByRun, listRunsByProject } from '@beaver-ai/core';
+import { getRun, listEventsSince, listRunsByProject, projectIdForRoot } from '@beaver-ai/core';
 
 import { color } from '../render/colors.js';
 import { renderLogs } from '../render/logs.js';
 import { printerr, println, withDb } from './_shared.js';
 
-function projectIdFor(rootPath: string): string {
-  return `p-${path.basename(rootPath)}`;
-}
+const PAGE_SIZE = 5_000;
 
 export async function runLogs(argv: string[]): Promise<number> {
   const cmd = new Command('logs')
@@ -37,17 +33,32 @@ export async function runLogs(argv: string[]): Promise<number> {
   return withDb(async (db) => {
     let runId = explicit;
     if (!runId) {
-      const rows = listRunsByProject(db, projectIdFor(process.cwd()));
+      const rows = listRunsByProject(db, projectIdForRoot(process.cwd()));
       if (rows.length === 0) {
         println(color.dim('logs: no runs in this project'));
         return 0;
       }
       runId = rows[rows.length - 1]!.id;
     }
-    const events = listEventsByRun(db, runId);
-    println(renderLogs(events, { json: opts.json ?? false }));
-    if (!opts.follow) return 0;
-    println(color.dim('logs: --follow is a v0.1 stub; events shown are point-in-time'));
-    return 0;
+    if (!getRun(db, runId)) {
+      printerr(color.error(`logs: no such run id='${runId}'`));
+      return 1;
+    }
+    let cursor = 0;
+    while (true) {
+      const events = listEventsSince(db, runId, cursor, PAGE_SIZE);
+      if (events.length > 0) {
+        const rendered = renderLogs(events, { json: opts.json ?? false });
+        if (rendered.length > 0) println(rendered);
+        cursor = events.at(-1)!.id;
+      }
+      if (!opts.follow) return 0;
+
+      const run = getRun(db, runId);
+      const terminal =
+        run?.status === 'COMPLETED' || run?.status === 'FAILED' || run?.status === 'ABORTED';
+      if (terminal && events.length < PAGE_SIZE) return 0;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
   });
 }
