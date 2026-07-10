@@ -158,6 +158,17 @@ export async function mergeBranchInto(input: MergeBranchInput): Promise<MergeBra
     input.branch,
   ]);
   if (code === 0) {
+    const ancestorCode = await runGitExitCode(input.repoRoot, [
+      'merge-base',
+      '--is-ancestor',
+      input.branch,
+      'HEAD',
+    ]);
+    if (ancestorCode !== 0) {
+      throw new Error(
+        `git merge reported success but ${input.branch} is not an ancestor of destination HEAD`,
+      );
+    }
     return { ok: true, alreadyUpToDate: false };
   }
   // Git returns 0 for already-up-to-date too, so a non-zero exit is

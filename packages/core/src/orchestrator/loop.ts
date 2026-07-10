@@ -858,8 +858,7 @@ async function runExecuteReviewParallel(
   // audit ledger (`task.*` events) so the FSM doesn't oscillate.
   state = applyTransition(ctx, state, { type: 'TASK_DISPATCHED' });
 
-  const taskIndex = new Map<string, Task>();
-  for (const t of plan.tasks) taskIndex.set(t.id, t);
+  const taskOrder = new Map(plan.tasks.map((task, index) => [task.id, index]));
   const taskState = new Map<string, TaskRunState>();
   for (const t of plan.tasks) taskState.set(t.id, 'pending');
 
@@ -867,6 +866,20 @@ async function runExecuteReviewParallel(
   let integratorBusy = false;
   let runFailReason: string | null = null;
   let inFlight = 0;
+  // Linked worktrees share repository metadata. Git usually protects that
+  // metadata with lock files, but overlapping worktree add/commit/remove and
+  // main-tree merge operations can still produce platform-dependent races.
+  // Keep Beaver-owned Git mutations ordered while provider work remains
+  // parallel inside the already-created worktrees.
+  let gitOperationTail: Promise<void> = Promise.resolve();
+  const withGitLock = <T>(operation: () => Promise<T>): Promise<T> => {
+    const result = gitOperationTail.then(operation, operation);
+    gitOperationTail = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  };
 
   await new Promise<void>((resolveAll) => {
     const isAllDone = (): boolean => {
@@ -934,12 +947,14 @@ async function runExecuteReviewParallel(
         const worktreePath = path.join(worktreesRoot, task.id);
         let branchAllocated: string | null = null;
         try {
-          const handle = await createWorktree({
-            repoRoot,
-            runId: ctx.runId,
-            agentId: task.id,
-            path: worktreePath,
-          });
+          const handle = await withGitLock(() =>
+            createWorktree({
+              repoRoot,
+              runId: ctx.runId,
+              agentId: task.id,
+              path: worktreePath,
+            }),
+          );
           branchAllocated = handle.branch;
           insertEvent(ctx.db, {
             run_id: ctx.runId,
@@ -963,15 +978,19 @@ async function runExecuteReviewParallel(
             runFailReason = runFailReason ?? verdict.reason;
             // Best-effort worktree cleanup so .beaver/ doesn't leak.
             try {
-              await removeWorktree({ repoRoot, path: worktreePath, branch: handle.branch });
+              await withGitLock(() =>
+                removeWorktree({ repoRoot, path: worktreePath, branch: handle.branch }),
+              );
             } catch {
               /* leave the dir; user can clean up manually */
             }
           } else {
-            const commit = await commitWorktreeChanges({
-              workdir: worktreePath,
-              message: `beaver: complete ${task.id}`,
-            });
+            const commit = await withGitLock(() =>
+              commitWorktreeChanges({
+                workdir: worktreePath,
+                message: `beaver: complete ${task.id}`,
+              }),
+            );
             taskState.set(task.id, 'reviewed');
             updateTaskStatus(ctx.db, taskLedgerId(ctx.runId, task.id), 'REVIEWING');
             integrateQueue.push({ task, branch: handle.branch, worktreePath });
@@ -990,8 +1009,9 @@ async function runExecuteReviewParallel(
             runFailReason ??
             `worker-error (task=${task.id}): ${err instanceof Error ? err.message : String(err)}`;
           if (branchAllocated) {
+            const branch = branchAllocated;
             try {
-              await removeWorktree({ repoRoot, path: worktreePath, branch: branchAllocated });
+              await withGitLock(() => removeWorktree({ repoRoot, path: worktreePath, branch }));
             } catch {
               /* ignore */
             }
@@ -1006,17 +1026,28 @@ async function runExecuteReviewParallel(
 
     const runIntegrator = async (): Promise<void> => {
       if (integratorBusy) return;
+      // Do not mutate the destination branch while another provider may still
+      // be running Git inside a linked worktree. Integration starts at the
+      // batch boundary; dependencies are scheduled after that batch merges.
+      if (inFlight > 0) return;
       if (integrateQueue.length === 0) {
         checkDone();
         return;
       }
       integratorBusy = true;
       try {
+        // Worker completion order is nondeterministic. Merge each completed
+        // wave in plan order so the same plan produces the same history.
+        integrateQueue.sort(
+          (left, right) =>
+            (taskOrder.get(left.task.id) ?? Number.MAX_SAFE_INTEGER) -
+            (taskOrder.get(right.task.id) ?? Number.MAX_SAFE_INTEGER),
+        );
         while (integrateQueue.length > 0 && runFailReason === null) {
           const item = integrateQueue.shift();
           if (!item) break;
           taskState.set(item.task.id, 'integrating');
-          const merged = await integrateItem(ctx, repoRoot, item);
+          const merged = await withGitLock(() => integrateItem(ctx, repoRoot, item));
           if (merged === 'integrated') {
             taskState.set(item.task.id, 'integrated');
             updateTaskStatus(ctx.db, taskLedgerId(ctx.runId, item.task.id), 'COMPLETED');

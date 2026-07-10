@@ -889,7 +889,13 @@ describe('runOrchestrator — Phase 2-A parallel multi-task path', () => {
           true,
       ),
     ).toBe(true);
-    expect(listEventsByType(db, 'r1', 'task.integrated')).toHaveLength(3);
+    const integratedEvents = listEventsByType(db, 'r1', 'task.integrated');
+    expect(integratedEvents).toHaveLength(3);
+    expect(
+      integratedEvents.map(
+        (event) => (JSON.parse(event.payload_json ?? '{}') as { taskId: string }).taskId,
+      ),
+    ).toEqual(['t1', 't2', 't3']);
 
     // FSM transitions include INTEGRATING — the parallel path's signature.
     const sequence = listEventsByType(db, 'r1', 'state.transition')
