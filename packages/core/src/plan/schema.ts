@@ -29,6 +29,8 @@ export const TaskSchema = z.object({
   dependsOn: z.array(z.string()),
   acceptanceCriteria: z.array(z.string()),
   providerHint: z.string().optional(),
+  /** Optional exact model id. Resolved together with providerHint by ModelRouter. */
+  modelHint: z.string().optional(),
   budgetUsd: z.number().positive().optional(),
   capabilitiesNeeded: z.array(z.string()).default([]),
 });

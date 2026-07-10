@@ -1,18 +1,18 @@
 // `beaver status` — summary of the active or most recent run.
 
-import path from 'node:path';
-
 import { Command } from 'commander';
 
-import { listPendingCheckpoints, listRunsByProject } from '@beaver-ai/core';
+import {
+  listPendingCheckpoints,
+  listRunsByProject,
+  listTasksByRun,
+  projectIdForRoot,
+  sumCostsByRun,
+} from '@beaver-ai/core';
 
 import { color } from '../render/colors.js';
 import { formatStatusLine } from '../render/status-line.js';
 import { printerr, println, withDb } from './_shared.js';
-
-function projectIdFor(rootPath: string): string {
-  return `p-${path.basename(rootPath)}`;
-}
 
 export async function runStatus(argv: string[]): Promise<number> {
   const cmd = new Command('status')
@@ -26,7 +26,7 @@ export async function runStatus(argv: string[]): Promise<number> {
   }
 
   return withDb(async (db) => {
-    const projId = projectIdFor(process.cwd());
+    const projId = projectIdForRoot(process.cwd());
     const rows = listRunsByProject(db, projId);
     if (rows.length === 0) {
       println(color.dim('status: no runs in this project'));
@@ -34,15 +34,20 @@ export async function runStatus(argv: string[]): Promise<number> {
     }
     const run = rows[rows.length - 1]!;
     const open = listPendingCheckpoints(db, run.id).length;
+    const tasks = listTasksByRun(db, run.id);
+    const runningTasks = tasks.filter((task) =>
+      ['RUNNING', 'DISPATCHED', 'EXECUTING', 'REVIEWING'].includes(task.status),
+    ).length;
+    const spentUsd = sumCostsByRun(db, run.id);
     const elapsedMs = run.ended_at
       ? new Date(run.ended_at).getTime() - new Date(run.started_at).getTime()
       : Date.now() - new Date(run.started_at).getTime();
     println(
       formatStatusLine({
         state: run.status.toLowerCase(),
-        runningTasks: 0,
-        totalTasks: 0,
-        spentUsd: run.spent_usd,
+        runningTasks,
+        totalTasks: tasks.length,
+        spentUsd,
         elapsedMs,
         openCheckpoints: open,
       }),

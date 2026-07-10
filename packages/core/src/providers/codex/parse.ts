@@ -44,6 +44,28 @@ interface CodexRealMsg {
   cached_input_tokens?: number;
   prompt_tokens_details?: { cached_tokens?: number };
   error?: { message?: string };
+  usage?: CodexRealUsage;
+  item?: CodexRealItem;
+}
+
+interface CodexRealUsage {
+  input_tokens?: number;
+  cached_input_tokens?: number;
+  output_tokens?: number;
+}
+
+interface CodexRealItem {
+  id?: string;
+  type?: string;
+  text?: string;
+  command?: string;
+  aggregated_output?: string;
+  exit_code?: number | null;
+  server?: string;
+  tool?: string;
+  arguments?: unknown;
+  result?: unknown;
+  query?: string;
 }
 
 function liftRealCodexEvent(raw: Record<string, unknown>): CodexStreamEvent | null {
@@ -83,6 +105,58 @@ function liftRealCodexEvent(raw: Record<string, unknown>): CodexStreamEvent | nu
   }
   if (t === 'turn.failed' && typeof msg.error?.message === 'string') {
     return { type: 'output_delta', text: `[codex turn.failed] ${msg.error.message}` };
+  }
+
+  // Current Codex JSONL protocol (`codex exec --json`): lifecycle events
+  // are top-level and work is carried under `item`.
+  const item = (raw.item ?? msg.item) as CodexRealItem | undefined;
+  if ((t === 'item.started' || t === 'item.completed') && item) {
+    if (item.type === 'agent_message' && t === 'item.completed' && typeof item.text === 'string') {
+      return { type: 'output_delta', text: item.text };
+    }
+    if (item.type === 'command_execution' && typeof item.command === 'string') {
+      if (t === 'item.started') {
+        return { type: 'tool_call', name: 'shell', arguments: { command: item.command } };
+      }
+      return {
+        type: 'tool_output',
+        name: 'shell',
+        content: item.aggregated_output ?? '',
+        isError: item.exit_code !== undefined && item.exit_code !== null && item.exit_code !== 0,
+      };
+    }
+    if (item.type === 'mcp_tool_call') {
+      const name = [item.server, item.tool].filter(Boolean).join('/') || 'mcp';
+      if (t === 'item.started') return { type: 'tool_call', name, arguments: item.arguments };
+      return {
+        type: 'tool_output',
+        name,
+        content:
+          typeof item.result === 'string' ? item.result : JSON.stringify(item.result ?? null),
+      };
+    }
+    if (item.type === 'web_search' && t === 'item.started') {
+      return { type: 'tool_call', name: 'web_search', arguments: { query: item.query ?? '' } };
+    }
+  }
+
+  if (t === 'turn.completed') {
+    const usage = (raw.usage ?? msg.usage) as CodexRealUsage | undefined;
+    if (
+      usage &&
+      typeof usage.input_tokens === 'number' &&
+      typeof usage.output_tokens === 'number'
+    ) {
+      return {
+        type: 'usage',
+        tokensIn: usage.input_tokens,
+        tokensOut: usage.output_tokens,
+        ...(typeof usage.cached_input_tokens === 'number'
+          ? { cachedInputTokens: usage.cached_input_tokens }
+          : {}),
+        model: 'codex',
+      };
+    }
   }
   return null;
 }

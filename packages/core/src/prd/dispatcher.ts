@@ -11,7 +11,7 @@
 // regression). The orchestrator picks between the two based on
 // whether prd.md exists for this run.
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -29,6 +29,16 @@ import {
 
 import { parseAcceptanceChecklist } from './parse-acceptance.js';
 import type { PrdReviewer, PrdReviewResult } from './reviewer.js';
+import { collectWorkspaceDiff } from '../review/evidence.js';
+import {
+  abortMerge,
+  branchName,
+  commitWorktreeChanges,
+  createWorktree,
+  mergeBranchInto,
+  removeWorktree,
+  type WorktreeHandle,
+} from '../agent-runtime/worktree.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PROMPTS_DIR = (() => {
@@ -44,7 +54,7 @@ export const MAX_PRD_TASK_ATTEMPTS = 3;
 const DEFAULT_TIMEOUT_MS = 300_000;
 
 export interface DispatcherEvent {
-  /** Subscribed by callers (Tauri shell, CLI) so the UI can show
+  /** Subscribed by callers so the terminal UI can show
    *  per-task progress without re-reading the events table. */
   type: 'task.start' | 'task.done' | 'task.failed' | 'review.verdict' | 'dispatch.completed';
   taskId?: string;
@@ -87,7 +97,7 @@ export interface DispatchResult {
 /** Top-level entry. Reads <repoRoot>/.beaver/prd.md, seeds prd_tasks,
  *  loops over pending rows. Idempotent: re-running on a partially
  *  done run picks up where it left off (status='running' rows are
- *  reset to 'pending' on entry to recover from sidecar crashes). */
+ *  reset to 'pending' on entry to recover from process crashes). */
 export async function dispatchPrdTasks(input: DispatchInput): Promise<DispatchResult> {
   await seedTasksFromPrd(input);
   resetRunningRows(input.db, input.runId);
@@ -168,7 +178,7 @@ async function seedTasksFromPrd(input: DispatchInput): Promise<void> {
   }
 }
 
-/** Recover from a previous sidecar crash mid-task by resetting
+/** Recover from a previous process crash mid-task by resetting
  *  `running` rows back to `pending`. The retry cap (max 3 attempts)
  *  still applies via attempt_count, so a runaway can't loop. */
 function resetRunningRows(db: Db, runId: string): void {
@@ -183,6 +193,7 @@ async function runOneTask(
   systemPrompt: string,
   timeoutMs: number,
 ): Promise<'done' | 'failed'> {
+  const workspace = await prepareTaskWorkspace(input, task);
   let lastReview: PrdReviewResult | undefined;
   for (let attempt = task.attempt_count; attempt < MAX_PRD_TASK_ATTEMPTS; attempt += 1) {
     const startedAt = new Date().toISOString();
@@ -205,7 +216,7 @@ async function runOneTask(
     const userPrompt = buildCoderUserPrompt(task.text, attempt, lastReview);
     const runOpts: RunOptions = {
       prompt: userPrompt,
-      workdir: input.repoRoot,
+      workdir: workspace.workdir,
       systemPrompt,
       timeoutMs,
     };
@@ -218,9 +229,34 @@ async function runOneTask(
       continue;
     }
 
-    const diffText = agentResult.summary ?? '';
+    if (agentResult.status !== 'ok') {
+      lastReview = {
+        verdict: 'fail',
+        reason: `coder returned ${agentResult.status}`,
+        retryHint: agentResult.summary,
+      };
+      continue;
+    }
+
+    const diffText = await collectWorkspaceDiff(workspace.workdir);
+    insertEvent(input.db, {
+      run_id: input.runId,
+      ts: new Date().toISOString(),
+      source: SOURCE,
+      type: 'review.evidence.collected',
+      payload_json: JSON.stringify({
+        taskId: task.id,
+        attempt,
+        diffChars: diffText.length,
+        sha256: createHash('sha256').update(diffText).digest('hex'),
+      }),
+    });
     const review: PrdReviewResult = input.reviewer
-      ? await input.reviewer({ acceptanceItem: task.text, diff: diffText })
+      ? await input.reviewer({
+          acceptanceItem: task.text,
+          diff: diffText,
+          buildOutput: `Agent status: ${agentResult.status}\nAgent summary: ${agentResult.summary}`,
+        })
       : { verdict: 'pass', reason: '--always-accept' };
     lastReview = review;
 
@@ -240,6 +276,14 @@ async function runOneTask(
     });
 
     if (review.verdict === 'pass') {
+      if (workspace.handle) {
+        const integrated = await integrateTaskWorkspace(input, task, workspace.handle);
+        if (!integrated) {
+          const finishedAt = new Date().toISOString();
+          updatePrdTaskStatus(input.db, task.id, 'failed', { finishedAt });
+          return 'failed';
+        }
+      }
       const finishedAt = new Date().toISOString();
       updatePrdTaskStatus(input.db, task.id, 'done', { finishedAt });
       // Toggle the corresponding `[ ]` to `[x]` in prd.md so a manual
@@ -263,12 +307,19 @@ async function runOneTask(
 
   // Exhausted retries.
   const finishedAt = new Date().toISOString();
+  if (workspace.handle) {
+    await removeWorktree({
+      repoRoot: input.repoRoot,
+      path: workspace.handle.path,
+      branch: workspace.handle.branch,
+    }).catch(() => undefined);
+  }
   updatePrdTaskStatus(input.db, task.id, 'failed', { finishedAt });
   input.onEvent?.({
     type: 'task.failed',
     taskId: task.id,
     idx: task.idx,
-    reason: lastReview?.reason,
+    ...(lastReview?.reason !== undefined ? { reason: lastReview.reason } : {}),
   });
   insertEvent(input.db, {
     run_id: input.runId,
@@ -283,6 +334,92 @@ async function runOneTask(
     }),
   });
   return 'failed';
+}
+
+interface PreparedTaskWorkspace {
+  workdir: string;
+  handle: WorktreeHandle | null;
+}
+
+async function prepareTaskWorkspace(
+  input: DispatchInput,
+  task: PrdTaskRow,
+): Promise<PreparedTaskWorkspace> {
+  if (!fs.existsSync(path.join(input.repoRoot, '.git'))) {
+    return { workdir: input.repoRoot, handle: null };
+  }
+
+  const workdir = path.join(input.repoRoot, '.beaver', 'worktrees', input.runId, `prd-${task.idx}`);
+  if (fs.existsSync(workdir)) {
+    return {
+      workdir,
+      handle: { path: workdir, branch: branchName(input.runId, task.id) },
+    };
+  }
+  await fs.promises.mkdir(path.dirname(workdir), { recursive: true });
+  const handle = await createWorktree({
+    repoRoot: input.repoRoot,
+    runId: input.runId,
+    agentId: task.id,
+    path: workdir,
+  });
+  insertEvent(input.db, {
+    run_id: input.runId,
+    ts: new Date().toISOString(),
+    source: SOURCE,
+    type: 'task.workspace.created',
+    payload_json: JSON.stringify({ taskId: task.id, branch: handle.branch, workdir }),
+  });
+  return { workdir, handle };
+}
+
+async function integrateTaskWorkspace(
+  input: DispatchInput,
+  task: PrdTaskRow,
+  handle: WorktreeHandle,
+): Promise<boolean> {
+  const commit = await commitWorktreeChanges({
+    workdir: handle.path,
+    message: `beaver: complete PRD item ${task.idx}`,
+  });
+  const merge = await mergeBranchInto({
+    repoRoot: input.repoRoot,
+    branch: handle.branch,
+    message: `beaver: integrate PRD item ${task.idx}`,
+  });
+  if (!merge.ok) {
+    await abortMerge(input.repoRoot);
+    insertEvent(input.db, {
+      run_id: input.runId,
+      ts: new Date().toISOString(),
+      source: SOURCE,
+      type: 'task.integration_failed',
+      payload_json: JSON.stringify({
+        taskId: task.id,
+        branch: handle.branch,
+        workdir: handle.path,
+        conflictedFiles: merge.conflictedFiles,
+      }),
+    });
+    return false;
+  }
+  await removeWorktree({
+    repoRoot: input.repoRoot,
+    path: handle.path,
+    branch: handle.branch,
+  });
+  insertEvent(input.db, {
+    run_id: input.runId,
+    ts: new Date().toISOString(),
+    source: SOURCE,
+    type: 'task.integrated',
+    payload_json: JSON.stringify({
+      taskId: task.id,
+      branch: handle.branch,
+      autoCommitted: commit.committed,
+    }),
+  });
+  return true;
 }
 
 function buildCoderUserPrompt(

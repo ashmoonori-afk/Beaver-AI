@@ -67,10 +67,14 @@ export function spawnAdapterCli(opts: SpawnAdapterOptions): SpawnedAdapter {
   }
 
   const stderrChunks: Buffer[] = [];
+  let spawnError: string | null = null;
   child.stderr?.on('data', (c: Buffer) => stderrChunks.push(c));
 
   const exit = new Promise<number | null>((resolve) => {
-    child.once('error', () => resolve(127));
+    child.once('error', (error) => {
+      spawnError = error.message;
+      resolve(127);
+    });
     child.once('exit', (code) => resolve(code));
   });
 
@@ -91,7 +95,10 @@ export function spawnAdapterCli(opts: SpawnAdapterOptions): SpawnedAdapter {
   return {
     child,
     lines: lineStream(),
-    stderr: () => Buffer.concat(stderrChunks).toString('utf8'),
+    stderr: () =>
+      [Buffer.concat(stderrChunks).toString('utf8'), spawnError ? `[spawn] ${spawnError}` : '']
+        .filter((part) => part.length > 0)
+        .join('\n'),
     exit,
   };
 }

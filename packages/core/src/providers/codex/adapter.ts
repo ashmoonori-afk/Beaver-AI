@@ -13,7 +13,6 @@
 // orchestrator can drive the audit immediately after.
 
 import { writeFileSync } from 'node:fs';
-import path from 'node:path';
 
 import { computeCost } from '../../budget/cost.js';
 import type { AgentEvent } from '../../types/event.js';
@@ -30,6 +29,7 @@ import type { Db } from '../../workspace/db.js';
 
 import { killGracefully } from '../_shared/kill.js';
 import { spawnAdapterCli } from '../_shared/spawn.js';
+import { allocateTranscriptPath } from '../_shared/transcript.js';
 
 import { parseLine, toAgentEvent } from './parse.js';
 import { installShim } from './shim-install.js';
@@ -54,6 +54,23 @@ export interface CodexAdapterOptions {
   classifyCliPath?: string;
 }
 
+/** Arguments supported by the current Codex CLI. Global approval policy must
+ *  precede `exec`; placing it after the subcommand is rejected by clap. */
+export function codexExecArgs(extraArgs: readonly string[] = []): string[] {
+  return [
+    '--ask-for-approval',
+    'never',
+    'exec',
+    '--json',
+    '--sandbox',
+    'workspace-write',
+    '--skip-git-repo-check',
+    '--color',
+    'never',
+    ...extraArgs,
+  ];
+}
+
 export class CodexAdapter implements ProviderAdapter {
   readonly name = 'codex';
   readonly capabilities: Capabilities = ['file-edit', 'sandbox', 'streaming'];
@@ -72,31 +89,18 @@ export class CodexAdapter implements ProviderAdapter {
     // the prompt as the last positional arg. Tests inject defaultArgs
     // (mock-cli + fixture) and that path bypasses these production defaults.
     const productionMode = this.opts.defaultArgs === undefined;
-    // v0.2.2 — `--skip-git-check` and `--ask-for-approval never`
-    // surface as no-ops on older codex builds but on recent releases
-    // they suppress the "trust this directory? [y/N]" prompt that
-    // was hanging beaver runs in a fresh workspace. The escape hatch
-    // BEAVER_CODEX_EXTRA_ARGS (space-separated) lets users append
-    // any version-specific flag (e.g.
-    // `--dangerously-bypass-approvals-and-sandbox`) without a code
-    // change.
+    // Extra arguments are passed directly (never through a shell). Keep this
+    // escape hatch for version-specific Codex flags.
     const extraEnvArgs = (process.env['BEAVER_CODEX_EXTRA_ARGS'] ?? '')
       .split(/\s+/)
       .filter((s) => s.length > 0);
-    const args = productionMode
-      ? [
-          'exec',
-          '--json',
-          '--full-auto',
-          '--ask-for-approval',
-          'never',
-          '--skip-git-check',
-          '--sandbox',
-          'workspace-write',
-          ...extraEnvArgs,
-        ]
-      : [...(this.opts.defaultArgs ?? [])];
-    const transcriptPath = path.join(opts.workdir, '.beaver-transcript.jsonl');
+    const args = productionMode ? codexExecArgs(extraEnvArgs) : [...(this.opts.defaultArgs ?? [])];
+    // `codex` is Beaver's logical "use configured default" model id. Exact
+    // upstream ids are forwarded with -m when a registry profile supplies one.
+    if (productionMode && opts.model !== undefined && opts.model !== 'codex') {
+      args.push('--model', opts.model);
+    }
+    const transcriptPath = allocateTranscriptPath(opts.workdir, this.name);
 
     const transcript: AgentEvent[] = [];
     const textChunks: string[] = [];
@@ -205,16 +209,19 @@ export class CodexAdapter implements ProviderAdapter {
     );
 
     const stderr = spawned.stderr();
+    const fullText = textChunks.join('');
     const summary =
-      textChunks.join('').slice(0, SUMMARY_MAX_CHARS) ||
+      fullText.slice(0, SUMMARY_MAX_CHARS) ||
       (stderr.length > 0 ? stderr.slice(0, SUMMARY_MAX_CHARS) : `status=${status}`);
     const usage: Usage = totalUsage.model === '?' ? totalUsage : totalUsage;
+    const finalAssistantMessage = fullText.length > 0 ? fullText : undefined;
 
     return RunResultSchema.parse({
       status,
       summary,
       artifacts: [],
       usage,
+      ...(finalAssistantMessage !== undefined ? { finalAssistantMessage } : {}),
       rawTranscriptPath: transcriptPath,
     });
   }

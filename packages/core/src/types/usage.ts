@@ -20,6 +20,8 @@ export const UsageSchema = z.object({
    * default to 0 via `cachedInputTokensOf()`.
    */
   cachedInputTokens: z.number().int().nonnegative().optional(),
+  /** Provider-authoritative USD total when the transport reports one. */
+  reportedCostUsd: z.number().nonnegative().optional(),
   model: z.string().min(1),
 });
 export type Usage = z.infer<typeof UsageSchema>;

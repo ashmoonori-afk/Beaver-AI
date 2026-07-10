@@ -14,6 +14,16 @@ export interface ComputeCostOptions {
 }
 
 export function computeCost(db: Db, usage: Usage, opts: ComputeCostOptions): CostEstimate {
+  if (usage.reportedCostUsd !== undefined) {
+    return {
+      usd: usage.reportedCostUsd,
+      tokensIn: usage.tokensIn,
+      tokensOut: usage.tokensOut,
+      ...(usage.cachedInputTokens !== undefined
+        ? { cachedInputTokens: usage.cachedInputTokens }
+        : {}),
+    };
+  }
   const asOf = opts.asOf ?? new Date().toISOString();
   const rate = getCurrentRate(db, opts.provider, usage.model, asOf);
   if (!rate) {

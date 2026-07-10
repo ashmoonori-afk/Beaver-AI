@@ -31,8 +31,9 @@ Output rules:
   "reason": "..." } and nothing else. No prose, no fences.
 - "reason" is one short sentence (≤ 200 chars) the user reads in the
   audit log.
-- Default to 'accept' when acceptance criteria look met. Be skeptical
-  about partial completions — those are 'retry' or 'escalate'.
+- Base the verdict on repository diff, verification output, and artifacts;
+  an agent summary by itself is not proof. Missing evidence is 'retry'.
+- Be skeptical about partial completions — those are 'retry' or 'escalate'.
 - 'escalate' should be rare; reserve for things only a human can
   decide.`;
 
@@ -57,6 +58,14 @@ export function buildReviewerPrompt(input: BuildReviewerPromptInput): {
   lines.push('');
   lines.push(`RESULT STATUS: ${input.result.status}`);
   lines.push(`RESULT SUMMARY: ${input.result.summary}`);
+  lines.push('');
+  lines.push('WORKSPACE DIFF:');
+  lines.push(input.result.evidence?.workspaceDiff || '(no workspace diff captured)');
+  if (input.result.evidence?.verificationOutput) {
+    lines.push('');
+    lines.push('VERIFICATION OUTPUT:');
+    lines.push(input.result.evidence.verificationOutput);
+  }
   if (input.result.artifacts.length > 0) {
     lines.push('ARTIFACTS:');
     for (const a of input.result.artifacts) {

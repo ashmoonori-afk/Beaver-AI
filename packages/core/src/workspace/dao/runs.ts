@@ -44,7 +44,12 @@ export function getRun(db: Db, id: string): RunRow | null {
 }
 
 export function updateRunStatus(db: Db, id: string, status: string): void {
-  db.prepare('UPDATE runs SET status = ? WHERE id = ?').run(status, id);
+  const terminal = status === 'COMPLETED' || status === 'FAILED' || status === 'ABORTED';
+  db.prepare('UPDATE runs SET status = ?, ended_at = ? WHERE id = ?').run(
+    status,
+    terminal ? new Date().toISOString() : null,
+    id,
+  );
 }
 
 export function listRunsByProject(db: Db, projectId: string): RunRow[] {

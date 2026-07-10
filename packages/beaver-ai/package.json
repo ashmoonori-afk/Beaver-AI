@@ -1,13 +1,10 @@
 {
   "name": "beaver-ai",
   "version": "0.0.0",
-  "description": "Beaver AI — fully autonomous development orchestrator. Library + CLI in one package.",
+  "description": "Beaver AI — fully autonomous development orchestrator library.",
   "license": "MIT",
   "type": "module",
   "main": "src/index.ts",
-  "bin": {
-    "beaver": "src/bin.ts"
-  },
   "dependencies": {
     "@beaver-ai/core": "workspace:*"
   }

@@ -60,6 +60,51 @@ export async function removeWorktree(opts: RemoveWorktreeOptions): Promise<void>
   await runGit(opts.repoRoot, ['branch', '-D', opts.branch], { allowFailure: true });
 }
 
+export interface CommitWorktreeChangesOptions {
+  workdir: string;
+  message: string;
+}
+
+/**
+ * Persist agent edits before the orchestrator removes a worktree. Agents are
+ * not required to create commits themselves; without this boundary a clean
+ * merge of the branch can silently omit every uncommitted file.
+ */
+export async function commitWorktreeChanges(
+  options: CommitWorktreeChangesOptions,
+): Promise<{ committed: boolean }> {
+  const status = await runGitCapture(options.workdir, ['status', '--porcelain']);
+  if (status.trim().length === 0) return { committed: false };
+
+  await runGit(options.workdir, [
+    'add',
+    '-A',
+    '--',
+    '.',
+    ':(exclude).beaver',
+    ':(exclude).beaver/**',
+    ':(exclude).beaver-transcript.jsonl',
+  ]);
+  const staged = await runGitExitCode(options.workdir, ['diff', '--cached', '--quiet']);
+  if (staged === 0) return { committed: false };
+  if (staged !== 1) {
+    throw new Error(`git diff --cached --quiet exited ${staged}`);
+  }
+  await runGit(options.workdir, [
+    '-c',
+    'user.name=Beaver AI',
+    '-c',
+    'user.email=beaver@localhost',
+    '-c',
+    'commit.gpgsign=false',
+    'commit',
+    '--quiet',
+    '-m',
+    options.message,
+  ]);
+  return { committed: true };
+}
+
 interface RunGitOptions {
   allowFailure?: boolean;
 }
@@ -113,6 +158,17 @@ export async function mergeBranchInto(input: MergeBranchInput): Promise<MergeBra
     input.branch,
   ]);
   if (code === 0) {
+    const ancestorCode = await runGitExitCode(input.repoRoot, [
+      'merge-base',
+      '--is-ancestor',
+      input.branch,
+      'HEAD',
+    ]);
+    if (ancestorCode !== 0) {
+      throw new Error(
+        `git merge reported success but ${input.branch} is not an ancestor of destination HEAD`,
+      );
+    }
     return { ok: true, alreadyUpToDate: false };
   }
   // Git returns 0 for already-up-to-date too, so a non-zero exit is

@@ -10,9 +10,7 @@
 // back into the next refiner call so the planner can patch the right
 // block instead of regenerating from scratch.
 //
-// Shapes are intentionally duplicated with `webapp/src/types.ts` —
-// the renderer can't import from core (node-only deps would bloat
-// the bundle). Both sides agree on a JSON wire shape via
+// These core-owned shapes are shared by terminal and SDK callers via
 // `encodeRefinementPrompt` / `decodeRefinementPrompt`.
 
 export interface ClarifyingOption {
