@@ -27,12 +27,12 @@ beforeEach(() => {
     "INSERT INTO projects (id, name, root_path, created_at) VALUES ('p1', 'p', '/tmp', '2026-04-27T00:00:00Z')",
   );
   db.exec(
-    'INSERT INTO runs (id, project_id, goal, status, started_at, budget_usd) ' +
-      "VALUES ('run1', 'p1', 'g', 'RUNNING', '2026-04-27T00:00:00Z', 10)",
+    'INSERT INTO runs (id, project_id, goal, status, started_at) ' +
+      "VALUES ('run1', 'p1', 'g', 'RUNNING', '2026-04-27T00:00:00Z')",
   );
   db.exec(
-    'INSERT INTO runs (id, project_id, goal, status, started_at, budget_usd) ' +
-      "VALUES ('run2', 'p1', 'g', 'RUNNING', '2026-04-27T00:00:00Z', 10)",
+    'INSERT INTO runs (id, project_id, goal, status, started_at) ' +
+      "VALUES ('run2', 'p1', 'g', 'RUNNING', '2026-04-27T00:00:00Z')",
   );
 });
 
@@ -44,18 +44,15 @@ describe('tasks DAO', () => {
     expect(row.spent_usd).toBe(0);
     expect(row.depends_on_json).toBe('[]');
     expect(row.parent_id).toBeNull();
-    expect(row.budget_usd).toBeNull();
     expect(getTask(db, 't1')).toEqual(row);
   });
 
-  it('preserves caller-provided depends_on_json and budget_usd', () => {
+  it('preserves caller-provided depends_on_json', () => {
     const row = insertTask(db, {
       ...baseInput,
       depends_on_json: '["t0"]',
-      budget_usd: 5,
     });
     expect(row.depends_on_json).toBe('["t0"]');
-    expect(row.budget_usd).toBe(5);
   });
 
   it('get returns null for unknown id', () => {

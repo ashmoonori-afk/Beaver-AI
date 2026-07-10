@@ -35,7 +35,6 @@ beforeEach(() => {
     goal: 'g',
     status: 'PAUSED',
     started_at: '2026-01-01T00:00:00Z',
-    budget_usd: 20,
   });
   insertRun(db, {
     id: 'r-done',
@@ -43,7 +42,6 @@ beforeEach(() => {
     goal: 'g',
     status: 'COMPLETED',
     started_at: '2026-01-01T00:00:00Z',
-    budget_usd: 20,
   });
   closeDb(db);
 });

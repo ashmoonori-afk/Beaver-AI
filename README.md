@@ -16,7 +16,7 @@
   <strong>English</strong> · <a href="./README.ko.md">한국어</a>
 </p>
 
-Beaver AI is a **terminal-first, local-first workflow engine** for coordinating multiple LLM coding agents in one Git repository. It turns a goal into an approved plan and isolated tasks, routes each role to a configured model, runs changes in Git worktrees, and records checkpoints, costs, and execution events in SQLite.
+Beaver AI is a **terminal-first, local-first workflow engine** for coordinating multiple LLM coding agents in one Git repository. It asks an LLM advisor to recommend a model for the orchestrator and each role, waits for explicit approval, then turns a goal into an approved plan and isolated tasks. Changes run in Git worktrees, while checkpoints, token usage, USD cost, and execution events are recorded in SQLite.
 
 The current interfaces are a terminal CLI and a headless TypeScript API; there is no desktop GUI. Product direction and phase-by-phase acceptance criteria are documented in the [Multi-LLM Workflow Engine plan](./docs/product/multi-llm-workflow-engine-plan.md) (Korean).
 
@@ -30,22 +30,21 @@ This repository is transitioning into a multi-LLM workflow engine. Interpret fea
 | **Partially implemented** | The data structures or command surface exist, but reliability or wiring work remains               |
 | **Planned**               | The product contract and acceptance criteria are defined, but not yet treated as a current feature |
 
-| Area                          | Status                | Current scope                                                                                                                                                     |
-| ----------------------------- | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Terminal CLI                  | Available             | run · goal refinement · status · event tail · costs · model catalog · checkpoints · abort · wiki query                                                            |
-| Headless API                  | Available             | Initialize and run goals through `Beaver.init()` and `Beaver.run()`; `run()` returns a `RunOutcome` and accepts route, budget, and abort-signal inputs            |
-| Execution control             | Available             | Deterministic state machine, task ledger, task dependencies, bounded retries, final approval, Ctrl-C abort                                                        |
-| Provider connections          | Available             | Claude Code CLI and Codex CLI adapters, including their current item/turn JSONL output forms                                                                      |
-| Role/task-based model routing | Available             | Deterministic selection in `explicit > task hint > role route > registry default` order, with a `model.route.selected` event                                      |
-| Model-specific prompts        | Available             | senpi-style shared core + model-family tuning + role prompt composition, recording `prompt.resolved` and a SHA-256 hash                                           |
-| Git isolation                 | Partially implemented | Both Plan and PRD use per-task worktrees, collect the resulting diff, and auto-commit/merge successful changes. Convergence on a shared scheduler remains         |
-| Checkpoints                   | Available             | Same-terminal input on TTY, durable SQLite storage, separate `checkpoints`/`answer` commands                                                                      |
-| Logs                          | Available             | `logs --follow` based on an append-only event ID cursor; drains remaining events and exits once a terminal run ends                                               |
-| Resume                        | Partially implemented | The `resume` command only changes the state to `RUNNING`. Scheduler replay is planned                                                                             |
-| Cost and budget               | Available             | `MeteredProviderAdapter` and `BudgetManager` record run/task cost and apply the remaining `--budget` cap to each call                                             |
-| Parallel budget reservation   | Partially implemented | Balance checks exist before invocation, but atomic reservation across calls that start concurrently remains                                                       |
-| Review evidence               | Partially implemented | Plan LLM review is opt-in with `BEAVER_REVIEWER=llm`; PRD task review is enabled unless `--always-accept` is used. Automatic test/build evidence bundling remains |
-| General-purpose workflow DSL  | Planned               | Version-pinned graph, node attempts, durable scheduler resume, conditionals, bounded map                                                                          |
+| Area                         | Status                | Current scope                                                                                                                                                     |
+| ---------------------------- | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Terminal CLI                 | Available             | run · goal refinement · status · event tail · costs · model catalog · checkpoints · abort · wiki query                                                            |
+| Headless API                 | Available             | Initialize and run goals through `Beaver.init()` and `Beaver.run()`; `run()` returns a `RunOutcome` and accepts route and abort-signal inputs                     |
+| Execution control            | Available             | Deterministic state machine, task ledger, task dependencies, bounded retries, final approval, Ctrl-C abort                                                        |
+| Provider connections         | Available             | Claude Code CLI and Codex CLI adapters, including their current item/turn JSONL output forms                                                                      |
+| LLM-assisted model routing   | Available             | Catalog-bound recommendation for the orchestrator and six roles, followed by an explicit `model-route-approval`; approved routes override task hints              |
+| Model-specific prompts       | Available             | senpi-style shared core + model-family tuning + role prompt composition, recording `prompt.resolved` and a SHA-256 hash                                           |
+| Git isolation                | Partially implemented | Both Plan and PRD use per-task worktrees, collect the resulting diff, and auto-commit/merge successful changes. Convergence on a shared scheduler remains         |
+| Checkpoints                  | Available             | Same-terminal input on TTY, durable SQLite storage, model-route approval, and separate `checkpoints`/`answer` commands                                            |
+| Logs                         | Available             | `logs --follow` based on an append-only event ID cursor; drains remaining events and exits once a terminal run ends                                               |
+| Resume                       | Partially implemented | The `resume` command only changes the state to `RUNNING`. Scheduler replay is planned                                                                             |
+| Token and cost accounting    | Available             | `MeteredProviderAdapter` and `CostLedger` record per-call input/output tokens and calculated USD cost; Beaver applies no spend cap, warning, or automatic stop    |
+| Review evidence              | Partially implemented | Plan LLM review is opt-in with `BEAVER_REVIEWER=llm`; PRD task review is enabled unless `--always-accept` is used. Automatic test/build evidence bundling remains |
+| General-purpose workflow DSL | Planned               | Version-pinned graph, node attempts, durable scheduler resume, conditionals, bounded map                                                                          |
 
 Items marked **Planned** in the docs do not mean the implementation is complete.
 
@@ -109,36 +108,39 @@ This script operates relative to the Beaver source repository itself. When targe
 
 ```mermaid
 flowchart LR
-    A["goal"] --> B["refine / plan"]
-    B --> C["human checkpoint"]
-    C --> D["isolated task execution"]
-    D --> E["evidence review"]
-    E -->|retry| D
-    E --> F["integration"]
-    F --> G["final approval"]
-    G --> H["completed run"]
+    A["goal"] --> B["LLM model recommendation"]
+    B --> C["model-route-approval"]
+    C --> D["refine / plan"]
+    D --> E["plan approval"]
+    E --> F["isolated task execution"]
+    F --> G["evidence review"]
+    G -->|retry| F
+    G --> H["integration"]
+    H --> I["final approval"]
+    I --> J["completed run"]
 ```
 
 The typical flow is:
 
 1. Run `beaver init` to prepare the local ledger for the target repository.
-2. Start an execution with `beaver run "<goal>"`.
-3. When run from a TTY, approval checkpoints appear in the same terminal. Enter an allowed response at the `answer>` prompt.
-4. During execution, use `beaver status`, `beaver logs --follow`, and `beaver costs` to inspect tasks, events, and cost.
-5. If needed, press Ctrl-C in the running process to stop its active provider and checkpoint wait. `beaver abort <run-id>` only marks the durable run state as `ABORTED`; it cannot terminate a provider running in another process.
+2. Start an execution with `beaver run "<goal>"`. A bootstrap advisor first proposes the orchestrator and role-specific models from the enabled catalog.
+3. Approve the proposal at `model-route-approval`. Real refinement, planning, and task work do not begin before this gate.
+4. When run from a TTY, later approval checkpoints appear in the same terminal. Enter an allowed response at the `answer>` prompt.
+5. During execution, use `beaver status`, `beaver logs --follow`, and `beaver costs` to inspect tasks, events, token usage, and cost.
+6. If needed, press Ctrl-C in the running process to stop its active provider and checkpoint wait. `beaver abort <run-id>` only marks the durable run state as `ABORTED`; it cannot terminate a provider running in another process.
 
 There is no cross-process execution lock. Before using `abort` or `--replace-active`, stop the original process with Ctrl-C; otherwise its provider or Git work can overlap the replacement run, and the old process can later write another terminal state to the database.
 
 Checkpoints are always persisted to SQLite, so `beaver checkpoints` and `beaver answer` from another terminal also work. In a normal run, though, the same-terminal interactive loop handles them directly.
 
-CI, pipe, and background runs where stdin is not a TTY are rejected at startup by default, to avoid accidentally skipping approval. `--auto-approve` allows non-TTY execution and automatically handles `goal-refinement`, `plan-approval`, and `final-review`; conflict and escalation checkpoints can still remain pending.
+CI, pipe, and background runs where stdin is not a TTY are rejected at startup by default, to avoid accidentally skipping approval. `--auto-approve` allows non-TTY execution and automatically handles `goal-refinement`, `plan-approval`, and `final-review`; it deliberately does **not** approve model routes. Use the separate `--approve-model-routes` flag only when the proposed catalog routes may be accepted without an interactive response. Conflict and escalation checkpoints can still remain pending.
 
 ```bash
 # interactive run
-beaver run --budget 5 "fix the failing test in the payment module"
+beaver run "fix the failing test in the payment module"
 
-# non-TTY automation: does not bypass configured reviewers and handles the three standard approval gates
-beaver run --auto-approve --budget 5 "verify the documentation links" </dev/null
+# non-TTY automation: the two approval scopes must be enabled separately
+beaver run --auto-approve --approve-model-routes "verify the documentation links" </dev/null
 ```
 
 ## CLI commands
@@ -153,7 +155,7 @@ In a development checkout, you can substitute `pnpm beaver` for `beaver` in the 
 | `beaver run --provider <provider> "<goal>"`       | Select `claude-code` or `codex` as the primary provider; recoverable failures can fall back unless disabled                         | Available                                  |
 | `beaver run --model <model> "<goal>"`             | Exact model override. Can be used together with `--provider`                                                                        | Available                                  |
 | `beaver run --profile <profile-id> "<goal>"`      | Registry profile override. Cannot be used together with `--provider`/`--model`                                                      | Available                                  |
-| `beaver run --budget <usd> "<goal>"`              | Set a positive USD best-effort spend ceiling for the run                                                                            | Available                                  |
+| `beaver run --approve-model-routes "<goal>"`      | Explicitly approve the catalog-bound model recommendation without interactive input; separate from generic auto-approval            | Available, automation only                 |
 | `beaver run --auto-approve "<goal>"`              | Allow non-TTY runs and auto-approve refinement, plan, and final-review gates                                                        | Available, automation only                 |
 | `beaver run --auto-approve-final-review "<goal>"` | Legacy compatibility flag. Currently handled the same as `--auto-approve` in the run path                                           | Available, automation only                 |
 | `beaver run --always-accept "<goal>"`             | Skip the PRD task reviewer entirely                                                                                                 | Available, diagnostic escape hatch         |
@@ -161,8 +163,8 @@ In a development checkout, you can substitute `pnpm beaver` for `beaver` in the 
 | `beaver status`                                   | Show `tasks`-table counts, accumulated cost, and checkpoints for the latest run; PRD progress in `prd_tasks` is not fully reflected | Available                                  |
 | `beaver logs [run-id] [--json]`                   | Output the event ledger as plain text or NDJSON                                                                                     | Available                                  |
 | `beaver logs [run-id] --follow [--json]`          | Poll events past the ID cursor and print remaining events once the run reaches a terminal state                                     | Available                                  |
-| `beaver costs [run-id] [--json]`                  | Output call counts, tokens, USD, and budget balance by provider/model                                                               | Available                                  |
-| `beaver models [--json]`                          | Output registered profiles, provider/model/family, defaults, and prompt presets                                                     | Available                                  |
+| `beaver costs [run-id] [--json]`                  | Output call counts, input/output tokens, and calculated USD cost by provider/model                                                  | Available                                  |
+| `beaver models [--json]`                          | Output profiles, provider/model/family, quality tier, moving-alias and orchestrator flags, defaults, and prompt presets             | Available                                  |
 | `beaver checkpoints [run-id]`                     | Show pending checkpoints                                                                                                            | Available                                  |
 | `beaver answer <id> <response>`                   | Respond to a checkpoint                                                                                                             | Available                                  |
 | `beaver resume <run-id>`                          | Change a stopped run's state to `RUNNING`                                                                                           | Partially implemented: no scheduler replay |
@@ -181,9 +183,9 @@ beaver run "fix the TypeScript type errors and add related regression tests"
 beaver models
 beaver models --json
 
-# Apply an explicit route and a run budget.
-beaver run --provider codex --model codex --budget 4 "review the SQLite migration"
-beaver run --profile claude-code/sonnet-4.6 --budget 6 "review the authentication boundary"
+# Constrain the recommendation to an explicit provider, model, or profile.
+beaver run --provider codex --model codex "review the SQLite migration"
+beaver run --profile claude-code/sonnet-4.6 "review the authentication boundary"
 
 # Enable LLM-based goal refinement and planning.
 BEAVER_REFINER=llm BEAVER_PLANNER=llm beaver run "clean up the authentication module"
@@ -202,6 +204,7 @@ Checkpoints durably record, in SQLite, the points where execution must not proce
 
 | Type                        | Current wiring                                                                                     | Effective responses                                                                                     |
 | --------------------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `model-route-approval`      | Posted after the bootstrap advisor proposes an orchestrator and role routes, before real planning  | `approve`, `reject`, `comment:<text>`                                                                   |
 | `goal-refinement`           | Posted by LLM goal refinement                                                                      | `approve`, `reject`, `comment:<text>`                                                                   |
 | `plan-approval`             | Posted before Plan execution                                                                       | `approve`, `reject`, `comment:<text>`                                                                   |
 | `merge-conflict`            | Posted after an integration conflict                                                               | `resolve`, `resolved`, or `continue` proceeds; other non-empty text aborts                              |
@@ -209,7 +212,6 @@ Checkpoints durably record, in SQLite, the points where execution must not proce
 | `final-review`              | Posted after integration                                                                           | `approve`, `reject`, `comment:<text>`                                                                   |
 | `goal-clarification`        | Supported vocabulary; not posted by normal assembly                                                | Non-empty free text                                                                                     |
 | `risky-change-confirmation` | Hook/schema support; not wired into normal assembly                                                | `approve`, `reject`, `comment:<text>`                                                                   |
-| `budget-exceeded`           | Supported vocabulary; not posted by normal assembly                                                | `stop`, `increase`, `continue-once`                                                                     |
 
 ```bash
 beaver checkpoints
@@ -219,27 +221,36 @@ beaver answer cp-example "comment:keep the public API intact and change only the
 
 At the same-terminal TTY prompt you can type things like `approve`, `reject`, or `comment <description>`. `comment <description>` is normalized internally to `comment:<description>`; an invalid response shows an error and asks again.
 
-`--auto-approve` auto-handles only `goal-refinement`, `plan-approval`, and `final-review`. `--always-accept` skips the PRD reviewer invocation itself. The two flags carry different risks—keep the defaults unless you are working with a repeatable fixture or fully isolated automation.
+`--auto-approve` auto-handles only `goal-refinement`, `plan-approval`, and `final-review`. It never answers `model-route-approval`; that requires a person or the dedicated `--approve-model-routes` flag. `--always-accept` skips the PRD reviewer invocation itself. These flags have distinct scopes—keep the defaults unless you are working with a repeatable fixture or fully isolated automation.
 
 ## Model selection and prompts
 
 ### Implemented behavior
 
-The model router recomputes the route on every invocation and task retry. Rather than guessing by mixing candidates, it uses the first existing selector in this priority order:
+Before real refinement, planning, or task execution, a bootstrap advisor receives the goal and enabled model catalog. It returns a structured recommendation for the orchestrator plus `planner`, `coder`, `reviewer`, `tester`, `integrator`, and `summarizer`. The recommendation is schema-validated against the catalog and written to a durable `model-route-approval` checkpoint. An approval freezes those routes for the run; a rejection aborts it, and a comment requests a revised recommendation.
 
-1. Explicit override from `--provider`, `--model`, `--profile`, or the headless request
-2. The Plan task's `providerHint` / `modelHint`
-3. Role-based route
-4. Registry global default
+The bootstrap call uses an advisor-only prompt in an operating-system temporary directory. Built-in Claude Code and Codex transports run it with read-only workspace permissions, discard the temporary directory afterward, and do not apply the normal implementation-agent prompt before approval. The approved orchestrator profile drives control-plane refinement when enabled; the separately approved `planner` profile drives LLM plan synthesis.
 
-If a higher-priority selector is invalid, execution fails with an error instead of silently falling through to a lower priority. Default role routes:
+The bootstrap advisor prefers an enabled frontier-tier orchestrator. The built-in first choice is the moving `claude-code/best` alias when it is available and allowed by an explicit run constraint. Anthropic documents `best` as the most capable available model alias and notes that aliases can change over time; see [Claude Code model configuration](https://code.claude.com/docs/en/model-config). Exact model names remain available for reproducible, pinned operation.
+
+After approval, the model router recomputes a route on every invocation and task retry. It uses the first existing selector in this priority order:
+
+1. Exact model/profile override from `--model`, `--profile`, `--provider` plus `--model`, or the equivalent headless request
+2. The approved recommendation for the role
+3. The Plan task's `providerHint` / `modelHint`
+4. Role-based route
+5. Registry global default
+
+An approved role route therefore overrides task-authored hints. If a higher-priority selector is invalid, execution fails with an error instead of silently falling through to a lower priority. Registry fallback routes are:
+
+A provider-only `--provider` or headless selector constrains the advisor's candidate catalog but does not erase its approved per-role model choices. On a recoverable provider failure, Beaver identifies the last invoked route, starts at most one run constrained to the other provider, and requires a fresh model-route approval for that fallback run.
 
 | Role                                                        | Default profile          |
 | ----------------------------------------------------------- | ------------------------ |
 | `coder`                                                     | `codex/default`          |
 | `planner`, `reviewer`, `tester`, `integrator`, `summarizer` | `claude-code/sonnet-4.6` |
 
-`beaver models` shows the currently built-in profiles and resolved prompt presets. Every selection is recorded as a `model.route.selected` event, along with source, role, task, profile, provider, and model. If a whole run fails and its recorded reason matches a recoverable pattern—such as usage caps, rate limits, or quota—Beaver starts one new run with the other provider and records `agent.provider.fallback`.
+`beaver models` shows the currently built-in profiles, quality tiers, orchestrator eligibility, and resolved prompt presets. Every selection is recorded as a `model.route.selected` event, along with source, role, task, profile, provider, and model. Recoverable provider fallback records `agent.provider.fallback`; it is unrelated to Beaver's cost accounting.
 
 A prompt composer modeled on senpi's model preset structure is also wired into the current call path.
 
@@ -255,24 +266,23 @@ A prompt composer modeled on senpi's model preset structure is also wired into t
 - The current built-in catalog focuses on Claude Code and Codex profiles. Three remote model families and local/OpenAI-compatible endpoint conformance are planned.
 - Eligibility filtering and score-based policy using capability, data residency, context fit, observed quality, and expected cost are not yet generalized.
 - An immutable catalog/policy snapshot, a full prompt-component manifest, encrypted prompt snapshots, and a `prompt.changed` event are planned.
-- Atomic budget reservation across parallel invocations, and provider-request-ID-based authoritative cost reconciliation, need further hardening.
+- Provider-request-ID-based authoritative usage and cost reconciliation need further hardening.
 
 For detailed acceptance criteria, see [Model Registry and Deterministic Routing in the product plan](./docs/product/multi-llm-workflow-engine-plan.md#7-모델-레지스트리와-결정적-라우팅) (Korean).
 
-## Cost and budget
+## Token and cost accounting
 
-`--budget <usd>` sets a best-effort run spending ceiling; the current default is USD 20. On the Plan path, a task without its own budget defaults to USD 3, and `BudgetManager` passes the stricter of the run and task balances to the adapter. The PRD dispatcher currently invokes its coder without a task ID, so only the run balance applies and its cost is not attributed to a PRD task. After each call, cost computed from usage and the rate table is recorded in the `costs` and `cost_ticks` ledgers; applicable run/task totals are updated in the same transaction.
+After each provider call, `MeteredProviderAdapter` validates the reported usage, calculates USD cost from the rate table, and asks `CostLedger` to append the call to `costs` and its live increment to `cost_ticks`. Run and task totals are updated from the same accounting data.
 
 ```bash
-beaver run --budget 3.50 "fix a small API regression"
 beaver status
 beaver costs
 beaver costs --json
 ```
 
-`status` uses the ledger's actual task count and cost total. `costs` defaults to the most recent run; given a run ID, it outputs call count, input/output tokens, USD, and budget balance by provider/model.
+`status` uses the ledger's actual task count and cost total. `costs` defaults to the most recent run; given a run ID, it outputs call count, input/output tokens, and calculated USD by provider/model.
 
-The current preflight check rejects the next invocation based on already-recorded cost. A provider can report usage only after an in-flight call completes, and parallel calls do not reserve funds atomically, so actual provider billing can exceed the configured amount. Treat `--budget` as a guardrail rather than an absolute billing cap.
+Beaver itself imposes **no spend cap, threshold warning, or automatic cost-based stop**. Accounting is observational: use provider-side billing controls if you need an enforceable account limit. A provider's own rate, quota, or account-limit error can still trigger the normal bounded fallback path.
 
 ## Configuration
 
@@ -293,7 +303,7 @@ Key environment variables:
 | `BEAVER_DISABLE_WIKI_HINTS=1`      | Disable checkpoint wiki hints                                                                                                               |
 | `BEAVER_PARENT_RUN_ID=<id>`        | Specify the parent run for a follow-up execution                                                                                            |
 
-If the CLI's `--provider`, `--model`, `--profile`, or `--budget` are given, they apply directly to that run request. `--profile` cannot be used together with `--provider` or `--model`, and an invalid combination or unknown profile fails before the provider is invoked.
+If the CLI's `--provider`, `--model`, or `--profile` is given, it constrains that run's recommendation. `--profile` cannot be used together with `--provider` or `--model`, and an invalid combination or unknown profile fails before work begins.
 
 Additional provider-specific argument environment variables are debugging escape hatches. They can weaken policy, so audit the actual launch arguments before pinning them in automation.
 
@@ -317,12 +327,14 @@ Default project state is created under `<repository>/.beaver/`.
 ```mermaid
 flowchart TB
     CLI["Terminal CLI"] --> API["beaver-ai headless API"]
-    API --> ORCH["Deterministic orchestrator"]
+    API --> ADVISOR["Frontier-preferred model advisor"]
+    ADVISOR --> APPROVAL["model-route-approval"]
+    APPROVAL --> ORCH["Deterministic orchestrator"]
     ORCH --> ROUTE["Role / task model router"]
     ROUTE --> PROMPT["Common core · model tuning · role prompt"]
     PROMPT --> METER["Metered provider adapter"]
     METER --> ADAPTERS["Claude Code · Codex adapters"]
-    ORCH --> POLICY["Budget · sandbox · checkpoint policy"]
+    ORCH --> POLICY["Model approval · sandbox · checkpoint policy"]
     ORCH --> GIT["Git worktrees · integration"]
     ORCH --> DB["SQLite WAL · operational state · append-only audit and cost"]
     METER --> DB
@@ -390,10 +402,10 @@ On Windows, use `packages\cli\dist\beaver.cmd --help` and `packages\cli\dist\bea
 ## Safety principles
 
 - Deterministic code owns execution state transitions. LLMs do not invent state or policy on their own.
-- The current model selector deterministically applies explicit config, task hint, role, and default in that order, and records the selection and prompt hash as events.
+- The bootstrap advisor recommends catalog entries, and execution waits at `model-route-approval`. The current selector then applies explicit config, the approved role route, task hint, role fallback, and registry default in that order, recording the selection and prompt hash as events.
 - When `BEAVER_REVIEWER=llm` enables Plan review, the reviewer receives the task contract, agent summary, actual Git diff, and any verification output or artifacts. Provider errors and malformed reviewer output become retries; the prompt tells the reviewer to retry on missing evidence, but code does not enforce that rule structurally. PRD task review is enabled by default unless `--always-accept` is used.
 - A complete evidence bundle including automatic test/build execution results, and eligibility filtering based on capability/data policy, are still release gates.
-- Retries, fallback execution, parallelism, and cost must all be bounded.
+- Retries, fallback execution, and parallelism remain bounded; token usage and calculated cost remain observable.
 - Human approvals, model selection, prompt hash, tool execution, and cost must all remain as auditable events.
 - User-owned `AGENTS.md` or `CLAUDE.md` files are never overwritten automatically.
 
@@ -406,7 +418,7 @@ Check the relevant tests before making changes, and add regression tests for any
 - The execution contract you changed
 - The verification commands you ran and their results
 - Whether there are new events, environment variables, or migrations
-- Impact on budget, policy, resume, or provider fallback
+- Impact on model approval, cost accounting, policy, resume, or provider fallback
 
 ## License
 

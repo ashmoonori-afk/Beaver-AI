@@ -12,7 +12,7 @@ import { getTask } from '../workspace/dao/tasks.js';
 import { closeDb, openDb, type Db } from '../workspace/db.js';
 import { runMigrations } from '../workspace/migrate.js';
 
-import { BudgetAccountingError, BudgetExceededError, BudgetManager } from './manager.js';
+import { CostAccountingError, CostLedger } from './manager.js';
 import { MeteredProviderAdapter } from './metered-adapter.js';
 
 let db: Db;
@@ -23,78 +23,70 @@ beforeEach(() => {
   db.exec(`
     INSERT INTO projects (id, name, root_path, created_at)
       VALUES ('p1', 'p', '/', '2026-07-10T00:00:00Z');
-    INSERT INTO runs (id, project_id, goal, status, started_at, budget_usd)
-      VALUES ('r1', 'p1', 'g', 'RUNNING', '2026-07-10T00:00:00Z', 1.0);
-    INSERT INTO tasks (id, run_id, role, status, budget_usd)
-      VALUES ('t1', 'r1', 'coder', 'RUNNING', 0.5);
-    INSERT INTO agents (id, task_id, provider, worktree_path, branch, status, budget_usd)
-      VALUES ('a1', 't1', 'fake', '/wt', 'beaver/a1', 'RUNNING', 0.4);
+    INSERT INTO runs (id, project_id, goal, status, started_at)
+      VALUES ('r1', 'p1', 'g', 'RUNNING', '2026-07-10T00:00:00Z');
+    INSERT INTO tasks (id, run_id, role, status)
+      VALUES ('t1', 'r1', 'coder', 'RUNNING');
+    INSERT INTO agents (id, task_id, provider, worktree_path, branch, status)
+      VALUES ('a1', 't1', 'fake', '/wt', 'beaver/a1', 'RUNNING');
   `);
 });
 
 afterEach(() => closeDb(db));
 
 describe('MeteredProviderAdapter', () => {
-  it('caps every call by the tightest remaining budget and atomically accumulates spend', async () => {
+  it('atomically accumulates spend across repeated invocations', async () => {
     const delegate = new QueueAdapter([
-      usageResult(100, 100),
-      usageResult(100, 50),
-      usageResult(50, 50),
+      usageResult(500, 500),
+      usageResult(500, 500),
+      usageResult(500, 500),
     ]);
-    const manager = new BudgetManager({
+    const ledger = new CostLedger({
       db,
       runId: 'r1',
       taskId: 't1',
       agentId: 'a1',
-      warnThresholdPct: 50,
       now: () => new Date('2026-07-10T00:00:00Z'),
     });
-    const metered = new MeteredProviderAdapter(delegate, manager);
+    const metered = new MeteredProviderAdapter(delegate, ledger);
     const observed: AgentEvent[] = [];
 
     await expect(
-      metered.run({ prompt: 'one', workdir: '/', onEvent: (event) => observed.push(event) }),
+      metered.run({
+        prompt: 'one',
+        workdir: '/',
+        onEvent: (event) => observed.push(event),
+      }),
     ).resolves.toMatchObject({ status: 'ok' });
     await expect(metered.run({ prompt: 'two', workdir: '/' })).resolves.toMatchObject({
       status: 'ok',
     });
     await expect(metered.run({ prompt: 'three', workdir: '/' })).resolves.toMatchObject({
-      status: 'budget_exceeded',
+      status: 'ok',
     });
 
-    expect(delegate.budgets[0]).toBeCloseTo(0.4, 10);
-    expect(delegate.budgets[1]).toBeCloseTo(0.2, 10);
-    expect(delegate.budgets[2]).toBeCloseTo(0.05, 10);
+    expect(delegate.calls).toBe(3);
     expect(listCostsByRun(db, 'r1')).toHaveLength(3);
     expect(listCostsByRun(db, 'r1').map((row) => row.task_id)).toEqual(['t1', 't1', 't1']);
-    expect(getRun(db, 'r1')?.spent_usd).toBeCloseTo(0.45, 10);
-    expect(getTask(db, 't1')?.spent_usd).toBeCloseTo(0.45, 10);
-    expect(getAgent(db, 'a1')?.spent_usd).toBeCloseTo(0.45, 10);
-    expect(getCostTickTotals(db, 'r1').usd).toBeCloseTo(0.45, 10);
+    expect(getRun(db, 'r1')?.spent_usd).toBeCloseTo(3, 10);
+    expect(getTask(db, 't1')?.spent_usd).toBeCloseTo(3, 10);
+    expect(getAgent(db, 'a1')?.spent_usd).toBeCloseTo(3, 10);
+    expect(getCostTickTotals(db, 'r1').usd).toBeCloseTo(3, 10);
 
     const eventTypes = listEventsByRun(db, 'r1').map((event) => event.type);
-    expect(eventTypes.filter((type) => type === 'budget.usage.recorded')).toHaveLength(3);
-    expect(eventTypes).toContain('budget.threshold.reached');
-    expect(eventTypes).toContain('budget.exceeded');
-    expect(observed.map((event) => event.type)).toContain('budget.usage.recorded');
-
-    await expect(metered.run({ prompt: 'blocked', workdir: '/' })).rejects.toBeInstanceOf(
-      BudgetExceededError,
-    );
-    expect(delegate.calls).toBe(3);
-    expect(listEventsByRun(db, 'r1').at(-1)?.type).toBe('budget.invocation.rejected');
+    expect(eventTypes.filter((type) => type === 'cost.usage.recorded')).toHaveLength(3);
+    expect(observed.map((event) => event.type)).toContain('cost.usage.recorded');
   });
 
-  it('enforces a task budget without requiring an agent row', async () => {
-    db.prepare('UPDATE tasks SET budget_usd = 0.15 WHERE id = ?').run('t1');
+  it('attributes task cost without requiring an agent row', async () => {
     const delegate = new QueueAdapter([usageResult(100, 100)]);
     const metered = new MeteredProviderAdapter(
       delegate,
-      new BudgetManager({ db, runId: 'r1', taskId: 't1' }),
+      new CostLedger({ db, runId: 'r1', taskId: 't1' }),
     );
 
     const result = await metered.run({ prompt: 'task', workdir: '/' });
-    expect(result.status).toBe('budget_exceeded');
+    expect(result.status).toBe('ok');
     expect(listCostsByRun(db, 'r1')[0]).toMatchObject({ task_id: 't1', agent_id: null });
     expect(getTask(db, 't1')?.spent_usd).toBeCloseTo(0.2, 10);
   });
@@ -102,14 +94,14 @@ describe('MeteredProviderAdapter', () => {
   it('fails closed when usage cannot be priced and records a typed audit event', async () => {
     const delegate = new QueueAdapter([usageResult(10, 10)]);
     delegate.costError = new Error('missing rate');
-    const metered = new MeteredProviderAdapter(delegate, new BudgetManager({ db, runId: 'r1' }));
+    const metered = new MeteredProviderAdapter(delegate, new CostLedger({ db, runId: 'r1' }));
 
     await expect(metered.run({ prompt: 'unpriced', workdir: '/' })).rejects.toBeInstanceOf(
-      BudgetAccountingError,
+      CostAccountingError,
     );
     expect(listCostsByRun(db, 'r1')).toEqual([]);
     expect(listEventsByRun(db, 'r1').map((event) => event.type)).toContain(
-      'budget.accounting.failed',
+      'cost.accounting.failed',
     );
   });
 
@@ -117,7 +109,7 @@ describe('MeteredProviderAdapter', () => {
     const delegate = new ThrowingUsageAdapter();
     const metered = new MeteredProviderAdapter(
       delegate,
-      new BudgetManager({ db, runId: 'r1', taskId: 't1' }),
+      new CostLedger({ db, runId: 'r1', taskId: 't1' }),
     );
 
     await expect(metered.run({ prompt: 'fail', workdir: '/' })).rejects.toThrow(
@@ -132,21 +124,21 @@ describe('MeteredProviderAdapter', () => {
     });
   });
 
-  it('rejects a task from another run before invoking the provider', async () => {
+  it('rejects invalid task attribution before invoking the provider', async () => {
     db.exec(`
-      INSERT INTO runs (id, project_id, goal, status, started_at, budget_usd)
-        VALUES ('r2', 'p1', 'other', 'RUNNING', '2026-07-10T00:00:00Z', 1.0);
-      INSERT INTO tasks (id, run_id, role, status, budget_usd)
-        VALUES ('t2', 'r2', 'coder', 'RUNNING', 0.5);
+      INSERT INTO runs (id, project_id, goal, status, started_at)
+        VALUES ('r2', 'p1', 'other', 'RUNNING', '2026-07-10T00:00:00Z');
+      INSERT INTO tasks (id, run_id, role, status)
+        VALUES ('t2', 'r2', 'coder', 'RUNNING');
     `);
     const delegate = new QueueAdapter([usageResult(10, 10)]);
     const metered = new MeteredProviderAdapter(
       delegate,
-      new BudgetManager({ db, runId: 'r1', taskId: 't2' }),
+      new CostLedger({ db, runId: 'r1', taskId: 't2' }),
     );
 
     await expect(metered.run({ prompt: 'wrong run', workdir: '/' })).rejects.toBeInstanceOf(
-      BudgetAccountingError,
+      CostAccountingError,
     );
     expect(delegate.calls).toBe(0);
   });
@@ -156,14 +148,13 @@ class QueueAdapter implements ProviderAdapter {
   readonly name = 'fake';
   readonly capabilities: Capabilities = ['streaming'];
   calls = 0;
-  budgets: number[] = [];
   costError: Error | null = null;
 
   constructor(private readonly results: RunResult[]) {}
 
   async run(opts: RunOptions): Promise<RunResult> {
     this.calls += 1;
-    this.budgets.push(opts.budget?.usd ?? Number.NaN);
+    void opts;
     const result = this.results.shift();
     if (!result) throw new Error('no queued result');
     return result;

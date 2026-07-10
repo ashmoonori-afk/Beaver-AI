@@ -28,16 +28,16 @@ describe('renderCheckpoint', () => {
     expect(out).toContain('[ approve | comment <text> | reject ]');
   });
 
-  it('budget-exceeded renders the stop/increase/continue-once body', () => {
+  it('model-route-approval renders the approval body', () => {
     const out = stripAnsi(
       renderCheckpoint({
-        kind: 'budget-exceeded',
-        prompt: 'spent $20 of $20',
+        kind: 'model-route-approval',
+        prompt: 'approve recommended routes?',
         header: HEADER,
       }),
     );
-    expect(out).toContain('checkpoint: budget-exceeded');
-    expect(out).toContain('[ stop | increase | continue-once ]');
+    expect(out).toContain('checkpoint: model-route-approval');
+    expect(out).toContain('[ approve | comment <text> | reject ]');
   });
 
   it('attaches a [hint] line above the body when provided', () => {

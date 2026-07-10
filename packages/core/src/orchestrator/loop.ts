@@ -68,7 +68,6 @@ const REJECT_RESPONSES = new Set(['reject', 'rejected', 'no']);
 // user fixed the conflict in the working tree and the orchestrator
 // should commit + continue; anything else is treated as abort.
 const RESOLVE_RESPONSES = new Set(['resolve', 'resolved', 'continue']);
-const DEFAULT_RUN_CAP_USD = 20;
 const DEFAULT_MAX_PARALLEL_TASKS = 1;
 
 export interface OrchestratorContext {
@@ -121,8 +120,6 @@ export interface OrchestratorContext {
    *  refinement requires a human response so the cap must be much larger
    *  than the orchestrator's normal poll timeout. */
   refinementTimeoutMs?: number;
-  /** Run-level USD cap for handoff validation (Phase 7.3). Defaults to $20. */
-  runCapUsd?: number;
   /** Skip handoff validation (Phase 7.3). Tests with intentional cycles use this. */
   skipHandoffValidation?: boolean;
   /** Phase W.11 — optional goal-refinement callback. When supplied, the
@@ -276,9 +273,7 @@ export async function runOrchestrator(ctx: OrchestratorContext): Promise<Orchest
     state = applyTransition(ctx, state, { type: 'FINAL_REVIEW_REQUESTED' });
   } else {
     // Phase 7.3 handoff validation.
-    const validation = ctx.skipHandoffValidation
-      ? { ok: true as const }
-      : validateHandoff(plan, { runCapUsd: ctx.runCapUsd ?? DEFAULT_RUN_CAP_USD });
+    const validation = ctx.skipHandoffValidation ? { ok: true as const } : validateHandoff(plan);
     if (!validation.ok) {
       state = postHandoffEscalation(ctx, state, validation.errors);
       return { finalState: state };
@@ -1599,7 +1594,6 @@ function persistPlanTasks(ctx: OrchestratorContext, plan: Plan): void {
       role: task.role,
       status: 'PENDING',
       depends_on_json: JSON.stringify(task.dependsOn),
-      ...(task.budgetUsd !== undefined ? { budget_usd: task.budgetUsd } : {}),
     });
   }
 }

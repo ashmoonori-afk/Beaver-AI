@@ -33,7 +33,7 @@ beforeEach(() => {
     "INSERT INTO projects (id, name, root_path, created_at) VALUES ('p1', 'p', '/', '2026-04-27T00:00:00Z')",
   );
   db.exec(
-    "INSERT INTO runs (id, project_id, goal, status, started_at, budget_usd) VALUES ('r1', 'p1', 'g', 'INITIALIZED', '2026-04-27T00:00:00Z', 20)",
+    "INSERT INTO runs (id, project_id, goal, status, started_at) VALUES ('r1', 'p1', 'g', 'INITIALIZED', '2026-04-27T00:00:00Z')",
   );
   workdir = fs.mkdtempSync(path.join(os.tmpdir(), 'beaver-orch-loop-'));
 });
@@ -330,7 +330,7 @@ describe('runOrchestrator — multi-task plan (v0.1.1-A)', () => {
 });
 
 describe('runOrchestrator — handoff validation (Phase 7.3)', () => {
-  it('FAILS the run + posts an escalation checkpoint when role/provider mismatches', async () => {
+  it('FAILS the run + posts an escalation checkpoint for an unsupported provider hint', async () => {
     const badPlan: Plan = {
       version: 1,
       goal: 'build',
@@ -339,7 +339,7 @@ describe('runOrchestrator — handoff validation (Phase 7.3)', () => {
         {
           ...task('t1'),
           role: 'planner',
-          providerHint: 'codex',
+          providerHint: 'not-installed',
         },
       ],
     };
@@ -359,33 +359,6 @@ describe('runOrchestrator — handoff validation (Phase 7.3)', () => {
     expect(getRun(db, 'r1')?.status).toBe('FAILED');
     expect(getCheckpoint(db, 'r1:handoff-escalation')?.kind).toBe('escalation');
     expect(listEventsByType(db, 'r1', 'handoff.failed')).toHaveLength(1);
-  });
-
-  it('FAILS the run when budgetUsd sum exceeds runCapUsd', async () => {
-    const ctx = {
-      db,
-      runId: 'r1',
-      goal: 'g',
-      plan: plan([
-        { ...task('t1'), budgetUsd: 12 },
-        { ...task('t2'), budgetUsd: 12 },
-      ]),
-      runsRoot: workdir,
-      pollIntervalMs: 25,
-      pollTimeoutMs: 5_000,
-      autoApprovePlan: true,
-      runCapUsd: 20,
-      executor: async (): Promise<RunResult> => okResult(),
-    };
-    const result = await runOrchestrator(ctx);
-    expect(result.finalState).toBe('FAILED');
-    expect(getCheckpoint(db, 'r1:handoff-escalation')).not.toBeNull();
-    const events = listEventsByType(db, 'r1', 'handoff.failed');
-    expect(events).toHaveLength(1);
-    const payload = JSON.parse(events[0]?.payload_json ?? '{}') as {
-      errors: Array<{ validator: string }>;
-    };
-    expect(payload.errors.some((e) => e.validator === 'budget-sum')).toBe(true);
   });
 
   it('FAILS the run on a dependency cycle (defensive even when PlanSchema accepted it)', async () => {
@@ -575,7 +548,7 @@ describe('runOrchestrator — refinement loop (W.11)', () => {
         if (calls === 1) return unreadyRefinement(rawGoal, 0);
         // Verify the comment was parsed into a section edit.
         expect(sectionEdits).toBeDefined();
-        expect(sectionEdits!['prd:goals']).toContain('add latency');
+        expect(sectionEdits!['prd:goals']).toContain('latency target');
         return readyRefinement(rawGoal);
       },
     );
@@ -598,7 +571,7 @@ describe('runOrchestrator — refinement loop (W.11)', () => {
       const deadline = Date.now() + 2000;
       while (Date.now() < deadline) {
         if (getCheckpoint(db, 'r1:goal-refinement:0')) {
-          answerCheckpoint(db, 'r1:goal-refinement:0', 'comment:[prd:goals] add latency budget');
+          answerCheckpoint(db, 'r1:goal-refinement:0', 'comment:[prd:goals] add a latency target');
           return;
         }
         await new Promise((r) => setTimeout(r, 25));
@@ -1344,7 +1317,11 @@ describe('runOrchestrator — PRD draft persistence (Sprint v0.2 M1.3b)', () => 
         const deadline = Date.now() + 2000;
         while (Date.now() < deadline) {
           if (getCheckpoint(db, 'r1:goal-refinement:0')) {
-            answerCheckpoint(db, 'r1:goal-refinement:0', 'comment:[prd:goals] add latency budget');
+            answerCheckpoint(
+              db,
+              'r1:goal-refinement:0',
+              'comment:[prd:goals] add a latency target',
+            );
             return;
           }
           await new Promise((r) => setTimeout(r, 25));

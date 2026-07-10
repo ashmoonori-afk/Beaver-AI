@@ -21,11 +21,11 @@ export const ROLE_DEFAULT_PROVIDER: Readonly<Record<TaskRole, ProviderId>> = DEF
 
 /** Providers each role is allowed to use (default + alternates). */
 export const ROLE_ALLOWED_PROVIDERS: Record<TaskRole, readonly ProviderId[]> = {
-  planner: ['claude-code'],
+  planner: ['claude-code', 'codex'],
   coder: ['claude-code', 'codex'],
   reviewer: ['claude-code', 'codex'],
   tester: ['claude-code', 'codex'],
-  integrator: ['claude-code'],
+  integrator: ['claude-code', 'codex'],
   summarizer: ['claude-code', 'codex'],
 };
 
@@ -39,29 +39,19 @@ export interface HandoffError {
 
 export type HandoffResult = { ok: true } | { ok: false; errors: readonly HandoffError[] };
 
-export interface HandoffOptions {
-  /** Run-level USD cap. Sum of per-task budgets must fit underneath. */
-  runCapUsd: number;
-  /** Per-task default budget when a task omits `budgetUsd`. */
-  defaultTaskBudgetUsd?: number;
-}
-
-const DEFAULT_TASK_BUDGET_USD = 3;
-
-type Validator = (plan: Plan, opts: HandoffOptions) => readonly HandoffError[];
+type Validator = (plan: Plan) => readonly HandoffError[];
 
 const VALIDATORS: readonly Validator[] = [
   validateNonEmptyTasks,
   validateNoDependencyCycle,
-  validateBudgetSum,
   validateRoleProviderMatch,
 ];
 
 /** Run every validator and merge the results. */
-export function validateHandoff(plan: Plan, opts: HandoffOptions): HandoffResult {
+export function validateHandoff(plan: Plan): HandoffResult {
   const errors: HandoffError[] = [];
   for (const v of VALIDATORS) {
-    errors.push(...v(plan, opts));
+    errors.push(...v(plan));
   }
   return errors.length === 0 ? { ok: true } : { ok: false, errors };
 }
@@ -89,25 +79,6 @@ function validateNoDependencyCycle(plan: Plan): readonly HandoffError[] {
         validator: 'no-dependency-cycle',
         scope: '<plan>',
         message: `dependency cycle: ${cycle.join(' -> ')}`,
-      },
-    ];
-  }
-  return [];
-}
-
-function validateBudgetSum(plan: Plan, opts: HandoffOptions): readonly HandoffError[] {
-  const cap = opts.runCapUsd;
-  const perTaskDefault = opts.defaultTaskBudgetUsd ?? DEFAULT_TASK_BUDGET_USD;
-  let sum = 0;
-  for (const task of plan.tasks) {
-    sum += task.budgetUsd ?? perTaskDefault;
-  }
-  if (sum > cap) {
-    return [
-      {
-        validator: 'budget-sum',
-        scope: '<plan>',
-        message: `sum of per-task budgets ($${sum.toFixed(2)}) exceeds run cap ($${cap.toFixed(2)})`,
       },
     ];
   }

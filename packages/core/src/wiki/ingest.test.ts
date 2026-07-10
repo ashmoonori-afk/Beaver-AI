@@ -12,6 +12,7 @@ import { insertProject } from '../workspace/dao/projects.js';
 import { insertRun } from '../workspace/dao/runs.js';
 import { insertEvent } from '../workspace/dao/events.js';
 import { insertRate } from '../workspace/dao/rate_table.js';
+import type { ProviderAdapter, RunOptions } from '../types/provider.js';
 
 import { ensureWiki } from './bootstrap.js';
 import { ingest } from './ingest.js';
@@ -45,7 +46,6 @@ beforeEach(() => {
     goal: 'build login flow',
     status: 'ok',
     started_at: '2026-04-27T00:00:00Z',
-    budget_usd: 1.0,
   });
   insertEvent(db, {
     run_id: 'run-fix-1',
@@ -73,6 +73,38 @@ function adapterFor(fixture: string): ClaudeCodeAdapter {
 }
 
 describe('ingest', () => {
+  it('invokes the wiki adapter with the rendered prompt', async () => {
+    let receivedOptions: RunOptions | null = null;
+    const adapter: ProviderAdapter = {
+      name: 'capture',
+      capabilities: [],
+      cost: (usage) => ({
+        usd: 0,
+        tokensIn: usage.tokensIn,
+        tokensOut: usage.tokensOut,
+      }),
+      run: async (options) => {
+        receivedOptions = options;
+        return {
+          status: 'ok',
+          summary: 'ok',
+          finalAssistantMessage: JSON.stringify({
+            edits: [{ file: 'index.md', action: 'update', content: '# Wiki index\n' }],
+          }),
+          artifacts: [],
+          usage: { tokensIn: 1, tokensOut: 1, model: 'capture' },
+          rawTranscriptPath: '/tmp/capture.jsonl',
+        };
+      },
+    };
+
+    await expect(
+      ingest({ db, runId: 'run-fix-1', configDir, adapter, projectSlug: 'demo' }),
+    ).resolves.toMatchObject({ status: 'ok' });
+    expect(receivedOptions).not.toBeNull();
+    expect((receivedOptions as unknown as RunOptions).prompt.length).toBeGreaterThan(0);
+  });
+
   it('writes decisions/<runId>.md, projects/<slug>.md, index.md and appends to log.md', async () => {
     const adapter = adapterFor('ingest-ok.json');
     const result = await ingest({

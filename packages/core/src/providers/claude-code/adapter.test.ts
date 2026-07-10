@@ -14,7 +14,7 @@ import { runMigrations } from '../../workspace/migrate.js';
 import { insertRate } from '../../workspace/dao/rate_table.js';
 import { RunResultSchema } from '../../types/provider.js';
 
-import { ClaudeCodeAdapter } from './adapter.js';
+import { ClaudeCodeAdapter, claudePrintArgs } from './adapter.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const MOCK_CLI = path.join(HERE, '..', '_test', 'mock-cli.js');
@@ -96,31 +96,27 @@ describe('ClaudeCodeAdapter.run — happy path', () => {
   });
 });
 
-describe('ClaudeCodeAdapter.run — budget enforcement', () => {
-  it('aborts with status=budget_exceeded after 3 turns when cap is 0.5 USD', async () => {
-    const adapter = mkAdapter(fx('claude-budget-exceeded.json'));
+describe('ClaudeCodeAdapter.run — multi-turn usage', () => {
+  it('streams every turn without imposing a spend limit', async () => {
+    const adapter = mkAdapter(fx('claude-multi-turn.json'));
     const captured: unknown[] = [];
     const result = await adapter.run({
       prompt: 'p',
       workdir,
-      budget: { usd: 0.5, warnThresholdPct: 70 },
       onEvent: (e) => captured.push(e),
     });
 
-    expect(result.status).toBe('budget_exceeded');
-    // 100 in + 100 out per turn at $1/1000 each = $0.2/turn.
-    // After turn 3 the running total reaches $0.6, which trips the $0.5 cap.
+    expect(result.status).toBe('ok');
     expect(result.usage.tokensIn).toBe(300);
     expect(result.usage.tokensOut).toBe(300);
 
-    // Turn-4 message_delta must NOT have been forwarded — adapter killed the child first.
     const sawTurn4 = captured.some(
       (e) =>
         typeof e === 'object' &&
         e !== null &&
-        (e as { payload?: { text?: string } }).payload?.text === 'turn 4 (must NOT reach)',
+        (e as { payload?: { text?: string } }).payload?.text === 'turn 4',
     );
-    expect(sawTurn4).toBe(false);
+    expect(sawTurn4).toBe(true);
   });
 });
 
@@ -153,5 +149,21 @@ describe('ClaudeCodeAdapter.cost', () => {
     const adapter = mkAdapter(fx('claude-normal.json'));
     const c = adapter.cost({ tokensIn: 200, tokensOut: 300, model: 'test-model' });
     expect(c.usd).toBeCloseTo(0.5);
+  });
+});
+
+describe('claudePrintArgs', () => {
+  it('uses plan mode for a read-only advisor session', () => {
+    const args = claudePrintArgs([], true);
+    expect(args).toContain('plan');
+    expect(args).not.toContain('acceptEdits');
+    expect(args.slice(args.indexOf('--tools'), args.indexOf('--tools') + 2)).toEqual([
+      '--tools',
+      '',
+    ]);
+    expect(claudePrintArgs()).toContain('acceptEdits');
+    expect(() => claudePrintArgs(['--dangerously-skip-permissions'], true)).toThrow(
+      /cannot override permission mode/,
+    );
   });
 });

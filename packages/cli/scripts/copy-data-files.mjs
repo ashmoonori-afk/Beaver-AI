@@ -25,7 +25,7 @@ const COPIES = [
   ['packages/core/src/agent-baseline/AGENT_BASELINE.md', 'AGENT_BASELINE.md'],
   ['packages/core/src/agent-baseline/role', 'role'],
 
-  // Provider rate tables — `budget/seed.ts` falls back to `<HERE>/rates`.
+  // Provider rate tables — the cost-accounting seed falls back to `<HERE>/rates`.
   ['packages/core/rates', 'rates'],
 
   // Wiki — `wiki-templates/`, `wiki-prompts/` to avoid colliding with

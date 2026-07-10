@@ -1,6 +1,6 @@
 # Beaver 멀티 LLM 워크플로우 엔진 제품·개선 계획
 
-> - 기준일: 2026-07-10
+> - 기준일: 2026-07-11
 > - Beaver 기준: 공개 기준선 `223143e`에서 터미널 전용 전환을 진행 중인 작업 트리
 > - senpi 참고 기준: `835a89f`
 > - 문서 성격: 제품 계약과 구현 로드맵. 별도 표시가 없는 미래 항목은 현재 기능을 뜻하지 않는다.
@@ -8,13 +8,13 @@
 
 ## 1. 결정 요약
 
-Beaver의 제품 표면은 **터미널 CLI와 headless TypeScript API**로 통일한다. 핵심 제품은 목표를 입력받아 여러 LLM과 도구를 결정적으로 조율하고, Git 격리 작업, 증거 기반 검토, 사람 승인, 비용 통제, 중단 후 재개를 수행하는 로컬 우선 워크플로우 엔진이다.
+Beaver의 제품 표면은 **터미널 CLI와 headless TypeScript API**로 통일한다. 핵심 제품은 목표를 입력받아 여러 LLM과 도구를 결정적으로 조율하고, Git 격리 작업, 증거 기반 검토, 사람 승인, 토큰·비용 계산, 중단 후 재개를 수행하는 로컬 우선 워크플로우 엔진이다.
 
 첫 시장은 범용 자동화가 아니라 소프트웨어 저장소 작업이다.
 
 > Beaver는 PRD나 이슈를 검증된 코드 변경으로 바꾸는 로컬 멀티 LLM 제어면이다. 모델 선택, 모델별 프롬프트, 비용, 실제 diff와 검증 증거, 사람의 승인을 한 실행 원장에 남긴다.
 
-이 방향에서 가장 먼저 해결해야 할 문제는 모델 수가 아니다. 현재 자동화가 비용을 실제로 제한하고, 실제 변경을 검토하고, 중단 후 같은 부작용을 반복하지 않으며, 실행한 모델과 프롬프트를 설명할 수 있어야 한다. 신뢰 경로가 닫힌 뒤 역할별 모델 라우팅과 범용 워크플로우 정의를 확장한다.
+이 방향에서 가장 먼저 해결해야 할 문제는 모델 수가 아니다. LLM이 역할별 최적 모델을 추천하되 사용자가 실제 계획·작업 전에 그 라우트를 승인하고, 시스템은 실제 변경을 검토하며, 중단 후 같은 부작용을 반복하지 않고, 실행한 모델·프롬프트·토큰·비용을 설명할 수 있어야 한다. 신뢰 경로가 닫힌 뒤 모델 카탈로그와 범용 워크플로우 정의를 확장한다.
 
 ## 2. 제품 원칙
 
@@ -25,18 +25,20 @@ Beaver의 제품 표면은 **터미널 CLI와 headless TypeScript API**로 통�
 - 어떤 파일과 artifact가 바뀌었고 base/head hash는 무엇인가?
 - 어떤 명령과 테스트가 어떤 종료 코드로 실행되었는가?
 - reviewer는 요약이 아니라 어떤 증거를 보고 통과시켰는가?
-- node별 입력·출력 토큰, 비용, 잔여 예산은 얼마였는가?
+- node별 입력·출력 토큰과 계산된 USD 비용은 얼마였는가?
 - retry나 fallback이 일어난 원인은 무엇이며 정책상 허용된 전환인가?
 - 프로세스가 종료되어도 마지막 완료 경계부터 부작용 중복 없이 재개할 수 있는가?
 
 ### 2.2 고정 정책
 
 - 로컬 우선이 기본이다. 소스와 비밀은 사용자가 명시적으로 선택한 공급자를 통해서만 외부로 나간다.
-- 최상위 실행 상태와 정책은 결정적 코드가 소유한다. LLM은 제한된 하위 결정을 내릴 수 있지만 상태, 예산, 승인 규칙을 만들거나 건너뛰지 못한다.
+- 최상위 실행 상태와 정책은 결정적 코드가 소유한다. LLM은 모델 라우트를 추천할 수 있지만 상태와 승인 규칙을 만들거나 건너뛰지 못한다.
 - 모델은 실행 전체가 아니라 node 또는 attempt마다 선택할 수 있어야 한다.
-- 자격 필터가 점수 기반 라우팅보다 먼저다. 기능, 데이터 정책, 컨텍스트, 도구 권한, 품질 하한, 잔여 예산을 만족하지 못한 모델은 후보가 아니다.
+- 실제 계획·작업 전 `model-route-approval`이 필수다. 일반 `--auto-approve`는 이 체크포인트를 우회하지 않으며, 전용 `--approve-model-routes`만 별도로 모델 라우트를 승인한다.
+- 오케스트레이터와 부트스트랩 조언자는 사용할 수 있는 프론티어 등급을 우선한다. 이동 별칭을 사용하면 관측된 실제 모델과 카탈로그 버전을 함께 기록한다.
+- 자격 필터가 점수 기반 라우팅보다 먼저다. 기능, 데이터 정책, 컨텍스트, 도구 권한, 품질 하한을 만족하지 못한 모델은 후보가 아니다.
 - review는 실제 diff, command result, test result, artifact hash를 근거로 한다. 에이전트 summary는 보조 문맥일 뿐 증거가 아니다.
-- retry, fallback, 병렬성, 시간, 토큰, 비용에는 명시적인 상한이 있다.
+- retry, fallback, 병렬성, 시간에는 명시적인 상한이 있다. 토큰과 비용은 호출별로 계산해 기록한다.
 - 모든 상태 전이, 모델 선택, prompt snapshot, 도구 실행, artifact, 검증, 승인, 비용 tick은 감사 가능한 이벤트다.
 - 재개 가능한 node는 멱등성이 있거나 명시적 보상 전략을 가져야 한다.
 - 필요한 검증과 최종 승인을 통과하지 않은 실행은 성공이 아니다.
@@ -100,31 +102,32 @@ Beaver의 제품 표면은 **터미널 CLI와 headless TypeScript API**로 통�
 | capability | 상태 | 현재 구현 | 필요한 개선 |
 | --- | --- | --- | --- |
 | 터미널 제품 표면 | 사용 가능 | 동일 터미널 TTY checkpoint loop, non-TTY `--auto-approve`, cursor 기반 `logs --follow`, `costs`, `models`, 실제 task/cost `status`, Ctrl-C abort | 안정된 machine-readable exit code 범위와 실제 scheduler resume |
-| Headless library | 사용 가능 | `Beaver` 파사드가 route, budget, AbortSignal, SQLite, adapter, planner/refiner/reviewer, orchestrator를 조립 | workflow definition을 받는 공개 SDK와 versioned typed event stream |
+| Headless library | 사용 가능 | `Beaver` 파사드가 route, AbortSignal, SQLite, adapter, planner/refiner/reviewer, orchestrator를 조립 | workflow definition을 받는 공개 SDK와 versioned typed event stream |
 | 목표 정제와 PRD | 부분 구현 | 선택적 LLM refiner, 구조화 결과, 확인 checkpoint, `prd.md`와 `PROMPT.md` freeze, acceptance parsing, task별 worktree·실제 diff review·auto-commit·merge | Plan과 공통 scheduler/task-attempt engine으로 수렴하고 project override provenance 저장 |
 | 상태 머신과 task ledger | 사용 가능 | refinement부터 final review까지 전이하며 Plan task를 ledger에 materialize하고 `status`에서 실제 task를 집계 | 고정 흐름을 node runtime으로 일반화하고 lease/idempotency와 crash replay 추가 |
-| 계획과 의존성 | 부분 구현 | versioned Plan, task role/dependencies/acceptance/provider/model hint/budget을 실행 경로에서 사용 | 실행 전 capability/data/budget feasibility validation 확대 |
+| 계획과 의존성 | 부분 구현 | versioned Plan, task role/dependencies/acceptance/provider/model hint를 실행 경로에서 사용 | 실행 전 capability/data feasibility validation 확대 |
 | Git 격리 | 부분 구현 | Plan은 dependency-aware 순차·병렬 worktree, PRD는 별도 dispatcher의 task별 worktree를 사용하며 양쪽 모두 실제 diff review, auto-commit, merge 수행 | 공통 attempt/integration/conflict contract, 실패 attempt artifact 보존, 통합 후 자동 검증 |
 | 공급자 adapter | 사용 가능 | Claude Code와 Codex CLI, timeout/abort, Codex 0.144.1 실행 인수, thread/turn/item JSONL parser와 final message | request ID와 authoritative usage provenance, 더 넓은 version conformance, cross-platform tool gate |
-| 모델 registry와 routing | 사용 가능 | 내장 Claude/Codex profile, invocation별 `explicit > task > role > default`, 잘못된 고우선 selector fail closed, route event | capability/data/context eligibility와 score policy, catalog snapshot, 더 많은 model family |
+| 모델 registry와 routing | 사용 가능 | 내장 Claude/Codex profile, 프론티어 우선 부트스트랩, LLM 역할별 추천, `model-route-approval`, `explicit > approved recommendation > task > role > default`, route event | capability/data/context eligibility와 평가 기반 추천 정책, catalog snapshot, 더 많은 model family |
 | model prompt | 사용 가능 | senpi식 common core + family tuning/core override + role prompt composer, preset resolve, `prompt.resolved` SHA-256 event | ordered component manifest, encrypted snapshot, project/org override, `prompt.changed` |
-| 사람 승인 | 사용 가능 | 같은 TTY prompt, SQLite checkpoint lifecycle, 별도 query/answer 명령, non-TTY 명시적 auto-approve 정책 | actor identity, deadline 정책, 재개 후 checkpoint session 복원 |
-| 비용과 예산 | 사용 가능 | `MeteredProviderAdapter`와 `BudgetManager`를 API 호출 경로에 연결하고 run/task cost ledger, preflight cap, `--budget`, `costs --json` 제공 | 병렬 invocation 원자적 reservation, request ID reconciliation, node/attempt projection |
+| 사람 승인 | 사용 가능 | 같은 TTY prompt, SQLite checkpoint lifecycle, 별도 query/answer 명령, 일반 자동 승인과 분리된 `model-route-approval`/`--approve-model-routes` | actor identity, deadline 정책, 재개 후 checkpoint session 복원 |
+| 토큰·비용 계산 | 사용 가능 | `MeteredProviderAdapter`와 `CostLedger`가 호출별 사용량·USD 비용, run/task 누계, `costs --json`을 제공. Beaver 자체 지출 상한·경고·자동 정지는 없음 | request ID reconciliation, authoritative/estimated provenance, node/attempt projection |
 | review | 부분 구현 | 실제 Git diff evidence를 reviewer에 전달하고 malformed/transport/missing evidence를 fail closed, bounded retry | 자동 lint/test/build command evidence, base/head와 allowed-path manifest, signed artifact bundle |
 | 로그와 재개 | 부분 구현 | append-only event ID cursor tail은 terminal 상태 후 drain하고 종료; canonical project ID를 모든 CLI 명령에서 공유 | `resume`은 아직 상태 변경만 하므로 durable scheduler replay 구현 필요 |
-| persistence | 사용 가능 | SQLite migration과 project/run/task/agent/event/checkpoint/cost/PRD/log DAO, route/prompt/budget event | workflow/node attempt/router/prompt/tool/artifact/verification projection과 recovery invariant |
+| persistence | 사용 가능 | SQLite migration과 project/run/task/agent/event/checkpoint/cost/PRD/log DAO, model recommendation/approval, route/prompt/cost event | workflow/node attempt/router/prompt/tool/artifact/verification projection과 recovery invariant |
 | local wiki | 사용 가능 | markdown bootstrap, ingest, query, checkpoint hint | 선택한 문맥과 citation을 prompt snapshot에 연결하고 민감 정보 정책 추가 |
 | test/release baseline | 전환 중 | 복구된 test suite, root `pnpm check`, terminal archive build workflow | fresh clone 전체 gate와 bundle smoke를 안정화하고 문서 claim을 CI 증거와 맞춤 |
 
 ### 4.1 이번 전환에서 완료된 신뢰 기반
 
 - 모든 CLI 조회 명령이 같은 canonical project ID를 사용한다.
-- `run`은 TTY에서 같은 터미널 checkpoint를 처리하고 non-TTY에서는 `--auto-approve`가 없으면 실행 전에 거부한다.
+- `run`은 TTY에서 같은 터미널 checkpoint를 처리하고 non-TTY에서는 필요한 명시적 승인 플래그가 없으면 실행 전에 거부한다.
 - `logs --follow`는 append-only event ID cursor로 polling하며 run terminal 상태 뒤 남은 event를 drain하고 종료한다.
 - `costs [run-id] [--json]`, `models [--json]`, 실제 task/cost 기반 `status`가 제공된다.
-- route는 invocation과 retry마다 `explicit > task > role > default` 순서로 resolve되고 `model.route.selected`에 source와 model이 기록된다.
+- 부트스트랩 조언자는 활성 카탈로그에서 오케스트레이터와 역할별 모델을 추천하고, 실제 계획·작업 전에 영속 `model-route-approval`을 요구한다. 오케스트레이터는 가능한 경우 프론티어 등급과 `claude-code/best` 같은 이동 별칭을 우선한다.
+- 승인 뒤 route는 invocation과 retry마다 `explicit > approved recommendation > task > role > default` 순서로 resolve되고 `model.route.selected`에 source와 model이 기록된다.
 - senpi식 common core, model-family tuning 또는 core override, role prompt composer가 실행 경로에 연결되고 최종 SHA-256이 `prompt.resolved`에 기록된다.
-- `MeteredProviderAdapter`와 `BudgetManager`가 provider 호출에 연결되어 run/task ledger와 cost tick을 기록하고 남은 cap을 호출에 전달한다.
+- `MeteredProviderAdapter`와 `CostLedger`가 provider 호출에 연결되어 입력·출력 토큰, 계산된 USD 비용, run/task 누계와 cost tick을 기록한다.
 - Codex 0.144.1 실행 계약과 thread/turn/item JSONL parsing, final assistant message 수집을 반영했다.
 - Plan task ledger와 실제 task status rollup이 연결되었다.
 - 병렬 worktree의 review 성공 변경은 cleanup 전에 auto-commit된다.
@@ -142,17 +145,13 @@ PRD는 별도 순차 dispatcher에서 task별 worktree를 사용하고, Plan은 
 
 현재 `beaver resume <run-id>`는 run 상태를 `RUNNING`으로 바꾸는 명령 표면이다. 완료된 경계와 pending checkpoint를 읽어 scheduler를 재가동하거나 lease를 회수하지 않는다. crash 이후 durable resume을 주장하려면 node/attempt 상태, idempotency key, replay test가 필요하다.
 
-#### P0 — 병렬 예산 reservation이 없음
-
-preflight cap과 atomic usage 기록은 연결됐지만 동시에 시작하는 invocation이 같은 잔액을 읽을 수 있다. 병렬 실행 전에 최대 노출 비용을 원자적으로 reserve하고 settle/release해야 run hard cap을 경쟁 조건에서도 보장할 수 있다.
-
 #### P0 — 자동 test/build evidence bundle이 없음
 
 실제 Git diff와 fail-closed review는 false pass 위험을 줄였지만 lint, typecheck, test, build를 Beaver가 자동 실행해 종료 코드와 bounded output을 수집하지는 않는다. base/head hash, allowed-path 검사, command result, skipped reason, artifact hash를 하나의 evidence bundle로 묶어야 한다.
 
 #### P1 — model policy가 selector 단계에 머묾
 
-현재 routing은 우선순위가 명확한 deterministic selector다. capability, credential, data residency, context fit, quality floor, estimated cost를 이용한 eligibility filter와 score policy, immutable catalog snapshot은 남아 있다. 내장 profile도 Claude Code와 Codex에 집중되어 있다.
+현재 routing은 승인된 LLM 추천과 우선순위가 명확한 deterministic selector를 결합한다. capability, credential, data residency, context fit, quality floor를 이용한 eligibility filter, 추천 품질 평가, immutable catalog snapshot은 남아 있다. 내장 profile도 Claude Code와 Codex에 집중되어 있다.
 
 #### P1 — usage와 prompt provenance가 아직 완전하지 않음
 
@@ -164,7 +163,9 @@ cost ledger와 prompt hash는 존재하지만 provider-native request ID, catalo
 flowchart TB
     TERM["Terminal CLI"] --> SDK["Headless SDK"]
     SDK --> COMPILER["Workflow validator / compiler"]
-    COMPILER --> SCHED["Durable scheduler"]
+    COMPILER --> ADVISOR["Frontier-preferred model advisor"]
+    ADVISOR --> ROUTE_APPROVAL["model-route-approval"]
+    ROUTE_APPROVAL --> SCHED["Durable scheduler"]
     SCHED --> ROUTER["Model registry / router"]
     ROUTER --> PROMPT["Prompt registry / composer"]
     PROMPT --> ADAPTER["Provider adapters"]
@@ -187,8 +188,9 @@ flowchart TB
 | Headless SDK | start, observe, approve, cancel, resume, query, artifact retrieval | provider별 protocol 세부 |
 | Compiler | schema validation, cycle/needs 검사, type binding, policy feasibility | 실행 중 LLM 판단 |
 | Scheduler | node lifecycle, lease, retry, fallback trigger, pause/resume, compensation | 모델별 prompt 문구 |
-| Router | eligibility, deterministic scoring, selection/fallback explanation | 실제 provider transport |
-| Prompt composer | 불변 정책과 ordered component 합성, token estimate, hash | 예산 또는 승인 우회 |
+| Model advisor | 카탈로그에 한정된 오케스트레이터·역할별 추천과 근거 | 추천 승인 또는 실행 상태 전이 |
+| Router | 승인된 추천, eligibility, deterministic selection/fallback explanation | 실제 provider transport |
+| Prompt composer | 불변 정책과 ordered component 합성, token estimate, hash | 정책 또는 승인 우회 |
 | Adapter | provider request/stream/usage/error translation | 제품 routing과 정책 결정 |
 | Tool executor | filesystem/process/network effect와 policy decision | 모델 선택 |
 | Workspace | worktree, commit, integration, cleanup, artifact boundary | review verdict |
@@ -196,7 +198,7 @@ flowchart TB
 
 ## 6. 워크플로우 정의 v1
 
-외부 DSL은 실행 전 versioned typed IR로 compile한다. 알 수 없는 node type, 누락 input, 명시적 loop construct 없는 cycle, 불가능한 model capability, 예산 하한 미충족은 provider 호출 전에 실패한다.
+외부 DSL은 실행 전 versioned typed IR로 compile한다. 알 수 없는 node type, 누락 input, 명시적 loop construct 없는 cycle, 불가능한 model capability는 실제 작업용 provider 호출 전에 실패한다.
 
 ```yaml
 apiVersion: beaver.ai/v1
@@ -208,7 +210,6 @@ spec:
     goal: string
     repo: workspace
   policy:
-    maxCostUsd: 12
     maxParallel: 3
     dataClass: source-code
     approval: medium-risk-and-above
@@ -254,7 +255,7 @@ spec:
 | type | 계약 |
 | --- | --- |
 | `llm` | 한 번의 구조화 호출, schema validation, 제한된 repair |
-| `agent` | scoped workspace 안의 multi-turn tool loop, 시간·토큰·도구·비용 상한 |
+| `agent` | scoped workspace 안의 multi-turn tool loop, 시간·도구 제한, 호출별 토큰·비용 계산 |
 | `command` | 정책이 허용한 결정적 명령, stdout/stderr/exit code artifact |
 | `evaluator` | producer와 분리된 evidence-based pass/fail/inconclusive |
 | `approval` | approve, edit, reject, comment를 지원하는 내구성 interrupt |
@@ -309,7 +310,12 @@ interface ModelProfile {
   maxOutputTokens: number;
   cost: { inputPerMillion: number; outputPerMillion: number };
   latencyClass: 'fast' | 'balanced' | 'slow';
-  qualityTiers: readonly string[];
+  qualityTier: 'frontier' | 'balanced' | 'fast';
+  movingAlias: boolean;
+  orchestratorEligible: boolean;
+  orchestratorPriority: number;
+  allowedRoles: readonly string[];
+  strengths: readonly string[];
   dataResidency: readonly string[];
   enabled: boolean;
 }
@@ -317,32 +323,45 @@ interface ModelProfile {
 
 adapter contract는 streaming text, structured result, tool call/result, usage, stop reason, retry classification, provider request ID를 노출한다. CLI adapter가 값을 합성하면 provenance와 confidence를 함께 표시한다.
 
-### 7.2 현재 구현된 라우팅 순서
+### 7.2 LLM 추천과 승인 경계
 
-현재 router는 invocation과 task retry마다 후보 selector 하나를 다음 순서로 resolve한다.
+실행 초기에 부트스트랩 조언자만 제한적으로 호출한다. 조언자는 목표와 활성 카탈로그를 받고 오케스트레이터, planner, coder, reviewer, tester, integrator, summarizer의 `profileId`, 추천 근거, 신뢰도를 구조화 JSON으로 반환한다. 카탈로그에 없거나 비활성화된 프로필, 역할에 허용되지 않은 프로필은 스키마 검증에서 거부한다.
 
-1. CLI의 `--provider`, `--model`, `--profile` 또는 headless request의 explicit route
-2. task의 `providerHint`와 `modelHint`
-3. role route
-4. registry global default
+오케스트레이터와 부트스트랩 조언자는 가능한 경우 프론티어 등급을 우선한다. 기본 후보인 `claude-code/best`는 이동 별칭이므로 승인 화면과 실행 이벤트에는 프로필 ID뿐 아니라 공급자가 보고한 실제 모델도 함께 남겨야 한다. Anthropic의 별칭 동작은 [Claude Code 모델 설정](https://code.claude.com/docs/en/model-config)을 기준으로 한다.
 
-selector를 field 단위로 섞지 않는다. 높은 우선순위 selector가 유효하지 않으면 낮은 단계로 fallback하지 않고 `ModelRoutingError`로 닫힌다. 결과는 role, task, source, profile, provider, model, prompt preset과 함께 `model.route.selected`에 저장된다.
+검증된 추천은 영속 `model-route-approval` 체크포인트에 게시한다. `approve` 전에는 목표 정제, planning, task execution, review 같은 실제 작업을 시작하지 않는다. `reject`는 실행을 중단하고 `comment:<text>`는 제한된 횟수만 추천 수정을 요청한다. 일반 `--auto-approve`는 이 체크포인트를 처리하지 않으며, 자동화는 별도 `--approve-model-routes`로 의도를 드러내야 한다.
 
-현재 기본 route는 coder가 `codex/default`, planner/reviewer/tester/integrator/summarizer가 `claude-code/sonnet-4.6`이다. 명시적 run override는 모든 invocation에 우선하므로 독립 reviewer route가 필요하면 전체 run을 한 model로 pin하지 않아야 한다.
+승인 전 bootstrap 호출은 저장소 밖 OS 임시 디렉터리, advisor 전용 prompt, provider read-only mode를 사용하고 종료 뒤 임시 디렉터리를 삭제한다. 승인된 orchestrator profile은 제어 영역과 refinement에, 승인된 planner role profile은 실제 Plan 합성에 사용한다. recommendation의 설명과 note는 단일 행 printable text로 검증해 terminal control sequence와 승인 화면 위조를 차단한다.
 
-### 7.3 목표 eligibility와 scoring
+### 7.3 현재 구현된 라우팅 순서
+
+승인 뒤 router는 invocation과 task retry마다 후보 selector 하나를 다음 순서로 resolve한다.
+
+1. exact model/profile selector (`--model`, `--profile`, `--provider` + `--model`, 또는 동등한 headless request)
+2. 역할에 대해 승인된 recommendation
+3. task의 `providerHint`와 `modelHint`
+4. role route
+5. registry global default
+
+selector를 field 단위로 섞지 않는다. 승인된 역할 라우트는 task hint보다 우선한다. 높은 우선순위 selector가 유효하지 않으면 낮은 단계로 fallback하지 않고 `ModelRoutingError`로 닫힌다. 결과는 role, task, source, profile, provider, model, prompt preset과 함께 `model.route.selected`에 저장된다.
+
+provider-only selector는 recommendation 후보 집합만 제한하고 승인된 역할별 profile을 provider default로 덮어쓰지 않는다. 복구 가능한 실패는 마지막 실제 invocation provider의 반대편으로 한 번만 새 run을 만들며, 새 run도 recommendation과 approval을 다시 거친다.
+
+현재 registry fallback은 coder가 `codex/default`, planner/reviewer/tester/integrator/summarizer가 `claude-code/sonnet-4.6`이다. 정상 실행에서는 승인된 추천이 이 fallback보다 먼저 적용된다.
+
+### 7.4 목표 eligibility와 추천 평가
 
 Phase 1의 다음 확장은 selector resolution 앞에 eligibility와 score policy를 추가하는 것이다.
 
 1. 실행 시작 시 model catalog와 routing policy version을 snapshot으로 pin한다.
-2. credential, enabled, modality, tools, structured output, context fit, data class, quality floor, 잔여 예산으로 후보를 거른다.
-3. quality, observed reliability, latency, estimated cost, prompt fit, cache locality를 결정적 함수로 점수화한다.
-4. 동점 규칙, 각 점수, 제외 이유를 route decision에 기록한다.
+2. credential, enabled, modality, tools, structured output, context fit, data class, quality floor로 후보를 거른다.
+3. 추천 모델은 correctness, task fit, observed reliability, tool capability, prompt fit을 중심으로 설명하고 예상 토큰·비용은 관측 정보로 함께 제시한다.
+4. 후보 목록, 추천 근거, 제외 이유, 승인 응답을 route decision에 기록한다.
 5. rate limit, capacity, transient transport error처럼 허용된 사유만 다음 eligible model로 이동한다.
 
 입력 오류, policy denial, deterministic tool failure, 검증 실패, 잘못된 코드는 provider fallback으로 숨기지 않는다.
 
-### 7.4 역할별 목표 편향
+### 7.5 역할별 목표 편향
 
 | role | 기본 편향 |
 | --- | --- |
@@ -352,7 +371,7 @@ Phase 1의 다음 확장은 selector resolution 앞에 eligibility와 score poli
 | summarizer | 사실 입력이 고정된 뒤 낮은 비용과 latency |
 | classifier/router | 결정적 rule 또는 빠르고 저렴한 structured output |
 
-### 7.5 초기 conformance gate
+### 7.6 초기 conformance gate
 
 출시 시점의 “지원 모델”은 다음 계약을 같은 fixture로 통과한 모델만 뜻한다.
 
@@ -387,16 +406,16 @@ senpi에서 채택한 핵심은 prompt 문구 자체보다 **공통 dynamic buil
 
 최종 prompt는 다음 immutable order로 만든다.
 
-1. 조직 안전·데이터·승인·예산 policy envelope
+1. 조직 안전·데이터·승인 policy envelope
 2. 공통 Beaver execution core
 3. model family의 `corePrompt` override 또는 얇은 `tuningSection`
 4. planner, coder, reviewer, summarizer 등의 role contract
 5. workflow와 node instruction
 6. 저장소 convention과 선택된 context file
 7. 허용 tool schema와 node별 tool policy
-8. attempt, prior verdict, budget, date, workspace, upstream artifact 같은 runtime fact
+8. attempt, prior verdict, date, workspace, upstream artifact 같은 runtime fact
 
-모델 tuning은 reasoning effort, verbosity, tool heuristic, output shape guidance를 바꿀 수 있다. 안전, 범위, 예산, 필수 검증, 사람 승인은 약화할 수 없다. `corePrompt` 전체 교체가 필요한 경우에도 불변 envelope와 runtime contract는 override 바깥에서 다시 주입한다.
+모델 tuning은 reasoning effort, verbosity, tool heuristic, output shape guidance를 바꿀 수 있다. 안전, 범위, 필수 검증, 사람 승인은 약화할 수 없다. `corePrompt` 전체 교체가 필요한 경우에도 불변 envelope와 runtime contract는 override 바깥에서 다시 주입한다.
 
 ### 8.3 preset resolution
 
@@ -439,18 +458,18 @@ senpi에서 채택한 핵심은 prompt 문구 자체보다 **공통 dynamic buil
 
 ## 9. 신뢰 경로 구현 계약
 
-### 9.1 예산과 비용
+### 9.1 토큰·비용 계산
 
 현재 provider invocation은 다음 단계를 거친다.
 
-1. `BudgetManager`가 run/task/agent ledger의 비용을 합산한다.
-2. 가장 적게 남은 scope와 caller budget을 invocation cap으로 provider에 전달한다.
-3. cap이 이미 소진되었으면 provider process를 시작하지 않고 `budget.invocation.rejected`를 기록한다.
-4. `MeteredProviderAdapter`가 stream/result usage를 검증하고 rate table로 비용을 계산한다.
-5. usage, cost row, cost tick, run/task/agent 누계, threshold/exceeded event를 SQLite savepoint 안에서 기록한다.
-6. `status`와 `costs [run-id] [--json]`가 같은 원장에서 실제 합계를 읽는다.
+1. `MeteredProviderAdapter`가 stream/result usage를 검증한다.
+2. rate table과 입력·출력 토큰으로 호출별 USD 비용을 계산한다.
+3. `CostLedger`가 usage, cost row, cost tick, run/task 누계를 SQLite 트랜잭션 안에서 기록한다.
+4. `status`와 `costs [run-id] [--json]`가 같은 원장에서 실제 합계를 읽는다.
 
-남은 핵심은 병렬 invocation의 원자적 reserve/settle/release다. 또한 provider request ID, authoritative usage 여부, rate source와 effective date를 cost row에 연결하고 usage가 없는 호출을 `unknown` 또는 conservative estimate로 처리해야 한다.
+Beaver 자체는 지출 상한, 임계값 경고, 비용 기준 자동 정지를 제공하지 않는다. 계산된 비용은 관측과 감사용이며, 강제 가능한 한도는 공급자 계정의 결제 제어를 사용한다. 공급자의 rate limit, quota, account limit 오류는 비용 원장과 별개로 bounded fallback 분류에 들어갈 수 있다.
+
+남은 핵심은 provider request ID, authoritative usage 여부, rate source와 effective date를 cost row에 연결하고 usage가 없는 호출을 `unknown` 또는 명시적 estimate로 처리하는 것이다.
 
 필수 지표는 run/node/role/model별 spend, estimate error, fallback 추가 비용, cache 효과, accepted task cost다.
 
@@ -486,11 +505,11 @@ reviewer 입력에는 acceptance criterion과 evidence bundle이 함께 들어�
 
 | 상황 | TTY 현재 동작 | non-TTY 현재 동작 | 남은 계약 |
 | --- | --- | --- | --- |
-| checkpoint | 같은 터미널에 kind, prompt, run/checkpoint ID를 표시하고 유효한 응답까지 재질문 | `--auto-approve` 없이는 run 생성 전에 exit 2; 있으면 사람 gate 자동 승인 | actor identity, deadline, resume session 복원 |
+| checkpoint | 같은 터미널에 kind, prompt, run/checkpoint ID를 표시하고 유효한 응답까지 재질문 | 일반 gate에는 `--auto-approve`, 모델 라우트에는 별도 `--approve-model-routes`가 필요 | actor identity, deadline, resume session 복원 |
 | event | agent message를 stream하고 `logs --follow`로 전체 ledger tail 가능 | `logs --json --follow`로 NDJSON tail 가능 | stable versioned event envelope |
 | Ctrl-C | provider와 checkpoint loop를 abort하고 run을 `ABORTED`, exit 130 | 동일 | partial side-effect recovery report |
 | 상태 | 실제 running/total task, cost, elapsed, open checkpoint | 같은 출력 | 전체 command `--json` 일관성 |
-| 비용 | `costs`로 provider/model/token/USD/budget 잔액 | `costs --json` | node/attempt와 request ID attribution |
+| 비용 | `costs`로 provider/model/token/계산된 USD 조회 | `costs --json` | node/attempt와 request ID attribution |
 | 재개 | `resume`이 상태를 `RUNNING`으로 변경 | 동일 | scheduler replay, lease recovery, idempotency |
 
 terminal rendering은 원장의 projection이며 별도 상태를 만들지 않는다. 성공, validation, active-run conflict, abort는 이미 구분되지만 approval-required, policy denial, provider failure, internal failure 전체에 대한 stable exit code catalog는 추가로 고정해야 한다.
@@ -548,7 +567,8 @@ terminal rendering은 원장의 projection이며 별도 상태를 만들지 않�
 
 완료된 범위:
 
-- invocation preflight, usage/cost writer, run/task ledger를 연결한다.
+- usage/cost writer와 run/task ledger를 연결한다.
+- 프론티어 우선 부트스트랩 조언자, 역할별 구조화 모델 추천, 실제 작업 전 `model-route-approval`을 연결한다.
 - Codex 0.144.1 실행 인수와 thread/turn/item event parsing을 반영한다.
 - common core, model tuning, role prompt composer를 agent 호출에 연결한다.
 - 실제 Git diff를 reviewer evidence로 수집한다.
@@ -560,16 +580,15 @@ terminal rendering은 원장의 projection이며 별도 상태를 만들지 않�
 남은 범위:
 
 - PRD와 Plan dispatch를 공통 scheduler/task-attempt/recovery engine에 합친다.
-- 병렬 invocation budget reservation과 settle/release를 구현한다.
 - 자동 lint/test/build, base/head, allowed-path, artifact hash evidence bundle을 구현한다.
 - 상태 변경 stub을 durable scheduler resume으로 교체한다.
 - provider request ID와 authoritative/estimated usage provenance를 cost ledger에 연결한다.
 
 수용 조건:
 
-- mock provider end-to-end fixture가 budget stop, retry, review, approval, process kill, resume, integration을 증명한다.
+- mock provider end-to-end fixture가 모델 추천·승인, retry, review, process kill, resume, integration을 증명한다.
 - 성공 task 100%가 base/head hash, diff/artifact, required verification을 가진다.
-- budget fault test에서 Beaver가 허용 cap을 넘기는 사례가 0건이다.
+- 승인 전 실제 planner·worker 호출이 발생하는 사례가 0건이다.
 - provider가 malformed result를 주거나 reviewer가 실패해도 task가 pass되지 않는다.
 - 어느 node 경계에서 process를 종료해도 이미 완료된 commit과 provider charge를 가능한 범위에서 중복하지 않고 재개한다.
 - PRD와 Plan 흐름이 같은 task attempt engine을 사용한다.
@@ -582,7 +601,8 @@ terminal rendering은 원장의 projection이며 별도 상태를 만들지 않�
 완료된 범위:
 
 - Claude Code/Codex provider/model registry와 provider default를 구현한다.
-- invocation별 `explicit > task > role > default` router와 route source event를 구현한다.
+- invocation별 `explicit > approved recommendation > task > role > default` router와 route source event를 구현한다.
+- 역할별 LLM 추천을 카탈로그로 검증하고 `model-route-approval`로 확정한다.
 - recoverable provider error의 bounded fallback event를 유지한다.
 - senpi 방식 common core, family tuning/core override, role composer와 matcher를 구현한다.
 - route를 retry마다 resolve해 model 전환 시 prompt를 재계산한다.
@@ -591,7 +611,7 @@ terminal rendering은 원장의 projection이며 별도 상태를 만들지 않�
 남은 범위:
 
 - immutable model catalog와 routing policy snapshot을 구현한다.
-- capability/data/context/budget eligibility와 deterministic score explanation을 구현한다.
+- capability/data/context eligibility와 추천 품질 평가, deterministic fallback explanation을 구현한다.
 - ordered prompt component version, project/org override, encrypted snapshot, `prompt.changed`를 구현한다.
 - reasoning level과 route score/제외 이유를 CLI에서 조회한다.
 - 원격 model family 3개와 local/OpenAI-compatible endpoint까지 conformance를 확대한다.
@@ -641,7 +661,7 @@ terminal rendering은 원장의 projection이며 별도 상태를 만들지 않�
 - maintained benchmark에서 reviewer false-pass가 5% 미만이며 `inconclusive`는 별도로 집계한다.
 - scoped benchmark task의 70% 이상이 사람의 직접 코드 수정 없이 reviewable branch에 도달한다.
 - accepted task의 비용과 time-to-verified-branch를 팀별로 비교할 수 있다.
-- fault injection에서 budget overshoot, lost approval, orphan lease가 0건이다.
+- fault injection에서 lost model approval, 다른 approval 손실, orphan lease가 0건이다.
 
 ### Phase 4 — 팀 beta와 규제 대응
 
@@ -682,7 +702,7 @@ terminal rendering은 원장의 projection이며 별도 상태를 만들지 않�
 | Reviewer false-pass | benchmark에서 실패 변경을 pass한 비율 |
 | Router regret | 사후 평가에서 다른 eligible model이 정책 목표를 유의미하게 앞선 비율 |
 | Resume failure | pause/crash 후 중복 부작용, 상태 손실, 재개 실패 비율 |
-| Policy intervention | deny, approval-required, budget checkpoint 원인과 결과 |
+| Policy intervention | deny와 approval-required 원인·응답·결과 |
 
 ### 12.3 초기 packaging 가설
 
@@ -712,7 +732,7 @@ terminal rendering은 원장의 projection이며 별도 상태를 만들지 않�
 - 로컬/headless runtime과 event protocol이 안정되기 전 multi-tenant control 확대
 - conformance와 behavior evidence 없이 모든 모델 지원 주장
 - senpi prompt를 출처·license·독립 회귀 테스트 없이 복제
-- terminal에서 설명할 수 없는 숨은 routing, hidden retry, unbounded spend
+- terminal에서 설명할 수 없는 숨은 routing, hidden retry, 계측되지 않은 모델 호출
 
 ## 15. 주요 위험과 대응
 
@@ -720,11 +740,11 @@ terminal rendering은 원장의 projection이며 별도 상태를 만들지 않�
 | --- | --- | --- |
 | provider CLI protocol 변경 | parsing, usage, structured result 손실 | version probe, capability detection, conformance fixture, fail closed |
 | model catalog 가격·capability 변경 | route 재현 불가, 비용 오류 | 실행 시작 시 catalog snapshot pin, effective date와 source 저장 |
-| prompt component 증가 | token 증가와 precedence 충돌 | ordered manifest, token budget, conflict validator, behavior eval |
+| prompt component 증가 | token 증가와 precedence 충돌 | ordered manifest, token estimate, conflict validator, behavior eval |
 | worktree cleanup 오류 | 사용자 변경 또는 agent 작업 손실 | user/agent ownership 구분, dirty check, artifact 보존, cleanup test |
 | reviewer와 coder 상관성 | false pass | independent family 기본값, disagreement metric, human gate |
 | SQLite lock/disk-full/crash | 상태 손실 또는 orphan lease | WAL discipline, bounded transaction, fault test, recovery command |
-| 비용을 usage 없음으로 과소 계산 | cap 초과 | conservative estimate, unknown usage 정책, reserve-first 호출 |
+| usage 누락으로 비용을 과소 계산 | 비용 관측 오류 | authoritative/estimated provenance, unknown usage 정책, request ID reconciliation |
 | 범용 engine 범위 팽창 | 출시 지연 | runtime은 중립적으로 설계하되 v1 template과 KPI는 code delivery로 제한 |
 
 ## 16. 열린 질문
@@ -741,7 +761,7 @@ terminal rendering은 원장의 projection이며 별도 상태를 만들지 않�
 ## 17. 권장 구현 순서
 
 1. `terminal-baseline-green`을 fresh clone과 세 운영체제 archive smoke로 닫는다.
-2. 병렬 budget reservation, provider request ID provenance, 자동 test/build evidence bundle을 구현한다.
+2. provider request ID provenance와 자동 test/build evidence bundle을 구현한다.
 3. PRD와 Plan의 분리된 scheduler/task-attempt/recovery lifecycle을 공통 engine으로 수렴한다.
 4. 상태 변경 `resume`을 lease/idempotency 기반 scheduler replay로 교체한다.
 5. 현재 model/prompt foundation 위에 catalog snapshot, eligibility/scoring, project/org override를 추가한다.
@@ -753,7 +773,7 @@ terminal rendering은 원장의 projection이며 별도 상태를 만들지 않�
 
 ### Beaver 현재 코드
 
-- [`packages/beaver-ai/src/api.ts`](../../packages/beaver-ai/src/api.ts): run facade, role/task route, prompt, budget, abort, fallback wiring
+- [`packages/beaver-ai/src/api.ts`](../../packages/beaver-ai/src/api.ts): run facade, 모델 추천·승인, role/task route, prompt, cost accounting, abort, fallback wiring
 - [`packages/cli/src/commands/`](../../packages/cli/src/commands/): 터미널 명령 계약
 - [`packages/cli/src/terminal/checkpoint-loop.ts`](../../packages/cli/src/terminal/checkpoint-loop.ts): 같은 터미널 checkpoint transport
 - [`packages/core/src/orchestrator/loop.ts`](../../packages/core/src/orchestrator/loop.ts): 상태 머신과 Plan/PRD 실행 경로
@@ -762,7 +782,7 @@ terminal rendering은 원장의 projection이며 별도 상태를 만들지 않�
 - [`packages/core/src/models/`](../../packages/core/src/models/): model profile과 registry
 - [`packages/core/src/routing/`](../../packages/core/src/routing/): deterministic route와 invocation preparation
 - [`packages/core/src/prompts/`](../../packages/core/src/prompts/): common core, role prompt, model preset composer
-- [`packages/core/src/budget/`](../../packages/core/src/budget/): `BudgetManager`, metered adapter, cost policy
+- [`packages/core/src/cost/`](../../packages/core/src/cost/): token usage와 호출별 USD 비용 계산·원장 기록
 - [`packages/core/src/review/evidence.ts`](../../packages/core/src/review/evidence.ts): bounded actual Git diff 수집
 - [`packages/core/src/agent-baseline/`](../../packages/core/src/agent-baseline/): 공통/역할 prompt 자산
 - [`packages/core/src/feedback/checkpoint.ts`](../../packages/core/src/feedback/checkpoint.ts): checkpoint kind와 응답 계약

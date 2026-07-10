@@ -50,4 +50,20 @@ describe('prepareTaskInvocation', () => {
     expect(switched.promptPresetId).toBe('beaver-claude');
     expect(switched.systemPrompt).not.toBe(automatic.systemPrompt);
   });
+
+  it('uses an approved recommendation instead of an unapproved task hint', () => {
+    const router = createDefaultModelRouter();
+    const hinted = { ...task('coder', 'implement routing'), providerHint: 'codex' };
+    const invocation = prepareTaskInvocation({
+      router,
+      task: hinted,
+      commonCore: 'CORE',
+      recommendedRoute: { profileId: 'claude-code/sonnet-4.6' },
+    });
+
+    expect(invocation.route).toMatchObject({
+      source: 'recommendation',
+      profileId: 'claude-code/sonnet-4.6',
+    });
+  });
 });

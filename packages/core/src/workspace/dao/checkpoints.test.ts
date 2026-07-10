@@ -8,7 +8,6 @@ import {
   getCheckpoint,
   insertCheckpoint,
   listPendingCheckpoints,
-  updateCheckpointStatus,
 } from './checkpoints.js';
 
 let db: Db;
@@ -19,8 +18,8 @@ beforeEach(() => {
   db.exec(`
     INSERT INTO projects (id, name, root_path, created_at)
       VALUES ('p1', 'p', '/', '2026-04-27');
-    INSERT INTO runs (id, project_id, goal, status, started_at, budget_usd)
-      VALUES ('r1', 'p1', 'g', 'RUNNING', '2026-04-27', 20);
+    INSERT INTO runs (id, project_id, goal, status, started_at)
+      VALUES ('r1', 'p1', 'g', 'RUNNING', '2026-04-27');
   `);
 });
 
@@ -46,20 +45,6 @@ describe('checkpoints DAO', () => {
     expect(getCheckpoint(db, 'nope')).toBeNull();
   });
 
-  it('updateCheckpointStatus updates only the status', () => {
-    insertCheckpoint(db, {
-      id: 'c1',
-      run_id: 'r1',
-      kind: 'approval',
-      status: 'pending',
-      prompt: 'proceed?',
-    });
-    updateCheckpointStatus(db, 'c1', 'cancelled');
-    const fetched = getCheckpoint(db, 'c1');
-    expect(fetched?.status).toBe('cancelled');
-    expect(fetched?.response).toBeNull();
-  });
-
   it('answerCheckpoint sets response AND status atomically', () => {
     insertCheckpoint(db, {
       id: 'c1',
@@ -72,6 +57,23 @@ describe('checkpoints DAO', () => {
     const fetched = getCheckpoint(db, 'c1');
     expect(fetched?.response).toBe('yes, go');
     expect(fetched?.status).toBe('answered');
+  });
+
+  it('preserves the first decision and rejects a duplicate answer', () => {
+    insertCheckpoint(db, {
+      id: 'c1',
+      run_id: 'r1',
+      kind: 'approval',
+      status: 'pending',
+      prompt: 'proceed?',
+    });
+    answerCheckpoint(db, 'c1', 'approve');
+
+    expect(() => answerCheckpoint(db, 'c1', 'reject')).toThrow(/already decided/);
+    expect(getCheckpoint(db, 'c1')).toMatchObject({
+      status: 'answered',
+      response: 'approve',
+    });
   });
 
   it('listPendingCheckpoints returns only pending rows for the given run', () => {

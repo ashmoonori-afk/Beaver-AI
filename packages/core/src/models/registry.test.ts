@@ -23,6 +23,56 @@ describe('ModelRegistry', () => {
     );
   });
 
+  it('prefers a frontier orchestrator and respects provider constraints', () => {
+    const registry = createDefaultModelRegistry();
+
+    expect(registry.recommendOrchestrator().id).toBe(DEFAULT_MODEL_PROFILE_IDS.claudeBest);
+    expect(registry.recommendOrchestrator({ provider: 'codex' }).id).toBe(
+      DEFAULT_MODEL_PROFILE_IDS.codex,
+    );
+    expect(
+      registry.listCandidates({ provider: 'claude-code' }).map((profile) => profile.id),
+    ).toEqual([DEFAULT_MODEL_PROFILE_IDS.claudeBest, DEFAULT_MODEL_PROFILE_IDS.claude]);
+  });
+
+  it('rejects an exact profile that is not eligible to orchestrate', () => {
+    const registry = new ModelRegistry({
+      profiles: [
+        profile({
+          id: 'worker-only',
+          provider: 'codex',
+          model: 'worker-only',
+          defaultForProvider: true,
+        }),
+      ],
+      defaultProfileId: 'worker-only',
+    });
+
+    expect(() => registry.recommendOrchestrator({ profileId: 'worker-only' })).toThrow(
+      /not eligible for orchestration/,
+    );
+  });
+
+  it('rejects an orchestrator profile whose allowed roles exclude planner', () => {
+    const registry = new ModelRegistry({
+      profiles: [
+        profile({
+          id: 'coder-only-orchestrator',
+          provider: 'codex',
+          model: 'coder-only',
+          defaultForProvider: true,
+          orchestratorEligible: true,
+          allowedRoles: ['coder'],
+        }),
+      ],
+      defaultProfileId: 'coder-only-orchestrator',
+    });
+
+    expect(() => registry.recommendOrchestrator({ profileId: 'coder-only-orchestrator' })).toThrow(
+      /not eligible for orchestration/,
+    );
+  });
+
   it('infers a family when custom profile metadata omits it', () => {
     const registry = new ModelRegistry({
       profiles: [

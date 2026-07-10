@@ -14,7 +14,7 @@ beforeEach(() => {
     "INSERT INTO projects (id, name, root_path, created_at) VALUES ('p1', 'p', '/', '2026-04-29T00:00:00Z')",
   );
   db.exec(
-    "INSERT INTO runs (id, project_id, goal, status, started_at, budget_usd) VALUES ('r1', 'p1', 'g', 'INITIALIZED', '2026-04-29T00:00:00Z', 20)",
+    "INSERT INTO runs (id, project_id, goal, status, started_at) VALUES ('r1', 'p1', 'g', 'INITIALIZED', '2026-04-29T00:00:00Z')",
   );
 });
 

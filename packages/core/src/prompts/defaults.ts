@@ -7,8 +7,7 @@ export const BEAVER_COMMON_CORE_PROMPT = `You are an implementation agent in Bea
 Work only inside the supplied workspace. Inspect the existing code before editing, preserve unrelated user changes, and satisfy every acceptance criterion. Use tools when they provide evidence, run the smallest relevant verification first, and report failures honestly. Do not claim completion without concrete evidence. Keep changes scoped to the assigned task and leave the workspace in a reproducible state.`;
 
 export const DEFAULT_ROLE_PROMPTS: Readonly<Record<TaskRole, string>> = Object.freeze({
-  planner:
-    'Turn the approved goal into an acyclic, budget-aware plan with concrete acceptance criteria.',
+  planner: 'Turn the approved goal into an acyclic plan with concrete acceptance criteria.',
   coder:
     'Implement the requested change end to end. Preserve compatibility unless the task explicitly replaces it.',
   reviewer:

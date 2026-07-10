@@ -16,7 +16,7 @@
   <a href="./README.md">English</a> · <strong>한국어</strong>
 </p>
 
-Beaver AI는 여러 LLM 코딩 에이전트가 하나의 Git 저장소에서 협업하도록 조율하는 **터미널 중심·로컬 우선 워크플로우 엔진**입니다. 목표를 승인된 계획과 격리 작업으로 나누고, 역할에 맞는 모델을 선택해 Git worktree에서 변경을 실행합니다. 체크포인트, 비용, 실행 이벤트는 모두 SQLite에 기록합니다.
+Beaver AI는 여러 LLM 코딩 에이전트가 하나의 Git 저장소에서 협업하도록 조율하는 **터미널 중심·로컬 우선 워크플로우 엔진**입니다. LLM 조언자가 오케스트레이터와 역할별 모델을 추천하면 사용자가 이를 승인한 뒤, 목표를 승인된 계획과 격리 작업으로 나눕니다. 변경은 Git worktree에서 실행하며 체크포인트, 토큰 사용량, USD 비용, 실행 이벤트를 SQLite에 기록합니다.
 
 현재 제공되는 인터페이스는 터미널 CLI와 헤드리스 TypeScript API이며, 데스크톱 GUI는 제공하지 않습니다. 제품 방향과 단계별 수용 조건은 [멀티 LLM 워크플로우 엔진 기획서](./docs/product/multi-llm-workflow-engine-plan.md)에 정리되어 있습니다.
 
@@ -30,22 +30,21 @@ Beaver AI는 여러 LLM 코딩 에이전트가 하나의 Git 저장소에서 협
 | **부분 구현** | 데이터 구조나 명령 인터페이스는 있으나 신뢰성 또는 연결 작업이 남아 있음 |
 | **계획**      | 제품 사양과 수용 조건이 정의되었으나 아직 현재 기능으로 간주하지 않음    |
 
-| 영역                    | 상태      | 현재 범위                                                                                                                                           |
-| ----------------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 터미널 CLI              | 사용 가능 | 실행·목표 정제·상태 확인·이벤트 추적·비용·모델 목록·체크포인트·중단·위키 질의                                                                       |
-| 헤드리스 API            | 사용 가능 | `Beaver.init()`과 `Beaver.run()`으로 초기화·실행. `run()`은 `RunOutcome`을 반환하며 라우팅·예산·중단 신호 입력 지원                                 |
-| 실행 제어               | 사용 가능 | 결정적 상태 머신, 작업 원장, 작업 의존성, 제한된 재시도, 최종 승인, Ctrl-C 중단                                                                     |
-| 공급자 연결             | 사용 가능 | Claude Code CLI와 Codex CLI 어댑터, 현재 item/turn JSONL 출력 형식 처리                                                                             |
-| 역할·작업별 모델 라우팅 | 사용 가능 | `explicit > task hint > role route > registry default` 순서로 결정하고 `model.route.selected` 이벤트 기록                                           |
-| 모델별 프롬프트         | 사용 가능 | senpi 방식의 공통 코어, 모델 계열별 튜닝, 역할 프롬프트 합성. `prompt.resolved`와 SHA-256 해시 기록                                                 |
-| Git 격리                | 부분 구현 | Plan·PRD 모두 작업별 worktree를 사용하고 실제 diff를 수집하며, 성공 시 자동 커밋·병합. 공통 스케줄러 통합은 남음                                    |
-| 체크포인트              | 사용 가능 | TTY에서 같은 터미널 입력, SQLite 영속 저장, 별도 `checkpoints`/`answer` 명령                                                                        |
-| 로그                    | 사용 가능 | 추가 전용 이벤트 ID 커서 기반 `logs --follow`. 실행 종료 뒤 남은 이벤트까지 출력하고 종료                                                           |
-| 재개                    | 부분 구현 | `resume` 명령은 상태를 `RUNNING`으로만 변경. 스케줄러 재실행은 계획                                                                                 |
-| 비용과 예산             | 사용 가능 | `MeteredProviderAdapter`와 `BudgetManager`가 실행·작업 비용을 기록하고 `--budget`의 남은 한도를 호출에 적용                                         |
-| 병렬 예산 예약          | 부분 구현 | 호출 전 잔액 검사는 있으나 동시에 시작하는 호출 사이의 원자적 예약은 남음                                                                           |
-| 검토 근거               | 부분 구현 | Plan LLM 검토는 `BEAVER_REVIEWER=llm`일 때 활성화. PRD 작업 검토는 `--always-accept`를 쓰지 않으면 기본 활성화. 테스트·빌드 결과를 묶은 근거는 남음 |
-| 범용 워크플로우 DSL     | 계획      | 버전 고정 그래프, 노드별 시도 기록, 영속 스케줄러 재개, 조건 분기, 상한이 있는 맵 실행                                                              |
+| 영역                 | 상태      | 현재 범위                                                                                                                                           |
+| -------------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 터미널 CLI           | 사용 가능 | 실행·목표 정제·상태 확인·이벤트 추적·비용·모델 목록·체크포인트·중단·위키 질의                                                                       |
+| 헤드리스 API         | 사용 가능 | `Beaver.init()`과 `Beaver.run()`으로 초기화·실행. `run()`은 `RunOutcome`을 반환하며 라우팅·중단 신호 입력 지원                                      |
+| 실행 제어            | 사용 가능 | 결정적 상태 머신, 작업 원장, 작업 의존성, 제한된 재시도, 최종 승인, Ctrl-C 중단                                                                     |
+| 공급자 연결          | 사용 가능 | Claude Code CLI와 Codex CLI 어댑터, 현재 item/turn JSONL 출력 형식 처리                                                                             |
+| LLM 보조 모델 라우팅 | 사용 가능 | 카탈로그 안에서 오케스트레이터와 6개 역할의 모델을 추천하고 명시적인 `model-route-approval`을 거침. 승인 라우트가 작업 힌트보다 우선                |
+| 모델별 프롬프트      | 사용 가능 | senpi 방식의 공통 코어, 모델 계열별 튜닝, 역할 프롬프트 합성. `prompt.resolved`와 SHA-256 해시 기록                                                 |
+| Git 격리             | 부분 구현 | Plan·PRD 모두 작업별 worktree를 사용하고 실제 diff를 수집하며, 성공 시 자동 커밋·병합. 공통 스케줄러 통합은 남음                                    |
+| 체크포인트           | 사용 가능 | TTY에서 같은 터미널 입력, SQLite 영속 저장, 모델 라우트 승인, 별도 `checkpoints`/`answer` 명령                                                      |
+| 로그                 | 사용 가능 | 추가 전용 이벤트 ID 커서 기반 `logs --follow`. 실행 종료 뒤 남은 이벤트까지 출력하고 종료                                                           |
+| 재개                 | 부분 구현 | `resume` 명령은 상태를 `RUNNING`으로만 변경. 스케줄러 재실행은 계획                                                                                 |
+| 토큰·비용 계산       | 사용 가능 | `MeteredProviderAdapter`와 `CostLedger`가 호출별 입출력 토큰과 계산된 USD 비용을 기록. Beaver는 지출 상한, 경고, 자동 정지를 적용하지 않음          |
+| 검토 근거            | 부분 구현 | Plan LLM 검토는 `BEAVER_REVIEWER=llm`일 때 활성화. PRD 작업 검토는 `--always-accept`를 쓰지 않으면 기본 활성화. 테스트·빌드 결과를 묶은 근거는 남음 |
+| 범용 워크플로우 DSL  | 계획      | 버전 고정 그래프, 노드별 시도 기록, 영속 스케줄러 재개, 조건 분기, 상한이 있는 맵 실행                                                              |
 
 문서에서 **계획**으로 표시된 항목은 구현이 완료되었다는 의미가 아닙니다.
 
@@ -109,36 +108,39 @@ Beaver 소스 저장소에서는 운영체제별 스크립트로 같은 CLI를 �
 
 ```mermaid
 flowchart LR
-    A["목표"] --> B["정제 / 계획"]
-    B --> C["사용자 승인 체크포인트"]
-    C --> D["격리 작업 실행"]
-    D --> E["근거 검토"]
-    E -->|재시도| D
-    E --> F["통합"]
-    F --> G["최종 승인"]
-    G --> H["실행 완료"]
+    A["목표"] --> B["LLM 모델 추천"]
+    B --> C["model-route-approval"]
+    C --> D["정제 / 계획"]
+    D --> E["계획 승인"]
+    E --> F["격리 작업 실행"]
+    F --> G["근거 검토"]
+    G -->|재시도| F
+    G --> H["통합"]
+    H --> I["최종 승인"]
+    I --> J["실행 완료"]
 ```
 
 일반적인 흐름은 다음과 같습니다.
 
 1. `beaver init`으로 대상 저장소의 로컬 원장을 준비합니다.
-2. `beaver run "<goal>"`로 실행을 시작합니다.
-3. TTY에서 실행하면 승인 체크포인트가 같은 터미널에 표시됩니다. `answer>` 프롬프트에 허용된 응답을 입력합니다.
-4. 실행 중 `beaver status`, `beaver logs --follow`, `beaver costs`로 작업과 이벤트, 비용을 조회할 수 있습니다.
-5. 실행 중인 프로세스에서 Ctrl-C를 누르면 현재 공급자와 체크포인트 대기를 중단합니다. `beaver abort <run-id>`는 데이터베이스의 실행 상태만 `ABORTED`로 바꾸며, 다른 프로세스에서 실행 중인 공급자를 종료하지는 못합니다.
+2. `beaver run "<goal>"`로 실행을 시작합니다. 먼저 부트스트랩 조언자가 활성 카탈로그에서 오케스트레이터와 역할별 모델을 추천합니다.
+3. `model-route-approval`에서 추천안을 승인합니다. 이 단계를 통과하기 전에는 실제 목표 정제, 계획, 작업을 시작하지 않습니다.
+4. TTY에서 실행하면 이후 승인 체크포인트가 같은 터미널에 표시됩니다. `answer>` 프롬프트에 허용된 응답을 입력합니다.
+5. 실행 중 `beaver status`, `beaver logs --follow`, `beaver costs`로 작업, 이벤트, 토큰 사용량, 비용을 조회할 수 있습니다.
+6. 실행 중인 프로세스에서 Ctrl-C를 누르면 현재 공급자와 체크포인트 대기를 중단합니다. `beaver abort <run-id>`는 데이터베이스의 실행 상태만 `ABORTED`로 바꾸며, 다른 프로세스에서 실행 중인 공급자를 종료하지는 못합니다.
 
 프로세스 사이의 실행 잠금은 없습니다. `abort`나 `--replace-active`를 쓰기 전에 원래 프로세스를 Ctrl-C로 중단하세요. 그렇지 않으면 공급자 호출이나 Git 작업이 새 실행과 겹칠 수 있고, 이전 프로세스가 나중에 데이터베이스의 종료 상태를 다시 덮어쓸 수도 있습니다.
 
 체크포인트는 SQLite에 계속 저장되므로 다른 터미널에서도 `beaver checkpoints`와 `beaver answer`를 사용할 수 있습니다. 일반 실행에서는 같은 터미널의 대화형 루프가 이를 직접 처리합니다.
 
-stdin이 TTY가 아닌 CI, 파이프, 백그라운드 실행에서는 승인을 실수로 건너뛰지 않도록 기본적으로 시작 자체를 거부합니다. `--auto-approve`를 쓰면 non-TTY 실행을 허용하고 `goal-refinement`, `plan-approval`, `final-review`를 자동 처리합니다. 충돌이나 에스컬레이션 체크포인트는 여전히 대기 상태로 남을 수 있습니다.
+stdin이 TTY가 아닌 CI, 파이프, 백그라운드 실행에서는 승인을 실수로 건너뛰지 않도록 기본적으로 시작 자체를 거부합니다. `--auto-approve`를 쓰면 non-TTY 실행을 허용하고 `goal-refinement`, `plan-approval`, `final-review`를 자동 처리하지만, 모델 라우트는 의도적으로 승인하지 않습니다. 추천된 카탈로그 라우트를 대화형 응답 없이 승인해도 되는 자동화에서만 별도 `--approve-model-routes`를 사용하세요. 충돌이나 에스컬레이션 체크포인트는 여전히 대기 상태로 남을 수 있습니다.
 
 ```bash
 # 대화형 실행
-beaver run --budget 5 "결제 모듈의 실패 테스트를 고쳐 줘"
+beaver run "결제 모듈의 실패 테스트를 고쳐 줘"
 
-# non-TTY 자동화: 설정된 검토는 건너뛰지 않고 세 가지 기본 승인 단계만 자동 처리
-beaver run --auto-approve --budget 5 "문서 링크를 검증해 줘" </dev/null
+# non-TTY 자동화: 두 승인 범위를 별도로 활성화
+beaver run --auto-approve --approve-model-routes "문서 링크를 검증해 줘" </dev/null
 ```
 
 ## CLI 명령
@@ -153,7 +155,7 @@ beaver run --auto-approve --budget 5 "문서 링크를 검증해 줘" </dev/null
 | `beaver run --provider <provider> "<goal>"`       | 기본 공급자를 `claude-code` 또는 `codex`로 선택. 복구 가능한 실패에는 대체 실행 가능                         | 사용 가능                       |
 | `beaver run --model <model> "<goal>"`             | 정확한 모델 재정의. `--provider`와 함께 사용 가능                                                            | 사용 가능                       |
 | `beaver run --profile <profile-id> "<goal>"`      | 레지스트리 프로필 재정의. `--provider`/`--model`과 함께 사용할 수 없음                                       | 사용 가능                       |
-| `beaver run --budget <usd> "<goal>"`              | 실행에 양수 USD 기준의 지출 안전장치 설정. 절대 결제 상한은 아님                                             | 사용 가능                       |
+| `beaver run --approve-model-routes "<goal>"`      | 대화형 입력 없이 카탈로그 기반 모델 추천을 명시적으로 승인. 일반 자동 승인과 별도 범위                       | 사용 가능, 자동화 전용          |
 | `beaver run --auto-approve "<goal>"`              | non-TTY 실행을 허용하고 목표 정제·계획·최종 검토 승인 자동 처리                                              | 사용 가능, 자동화 전용          |
 | `beaver run --auto-approve-final-review "<goal>"` | 이전 호출과의 호환용 플래그. 현재는 `--auto-approve`와 동일하게 처리                                         | 사용 가능, 자동화 전용          |
 | `beaver run --always-accept "<goal>"`             | PRD 작업 검토를 생략                                                                                         | 사용 가능, 진단용 탈출구        |
@@ -161,8 +163,8 @@ beaver run --auto-approve --budget 5 "문서 링크를 검증해 줘" </dev/null
 | `beaver status`                                   | 최근 실행의 `tasks` 테이블 작업 수, 누적 비용, 체크포인트 표시. `prd_tasks` 진행 상황은 완전히 반영하지 않음 | 사용 가능                       |
 | `beaver logs [run-id] [--json]`                   | 이벤트 원장을 일반 텍스트 또는 NDJSON으로 출력                                                               | 사용 가능                       |
 | `beaver logs [run-id] --follow [--json]`          | ID 커서 뒤의 이벤트를 폴링하고 종료 상태의 잔여 이벤트까지 출력                                              | 사용 가능                       |
-| `beaver costs [run-id] [--json]`                  | 공급자·모델별 호출 수, 토큰, USD, 예산 잔액 출력                                                             | 사용 가능                       |
-| `beaver models [--json]`                          | 등록 프로필, 공급자·모델·계열, 기본값, 프롬프트 프리셋 출력                                                  | 사용 가능                       |
+| `beaver costs [run-id] [--json]`                  | 공급자·모델별 호출 수, 입출력 토큰, 계산된 USD 비용 출력                                                     | 사용 가능                       |
+| `beaver models [--json]`                          | 프로필, 공급자·모델·계열, 품질 등급, 이동 별칭·오케스트레이터 표시, 기본값, 프롬프트 프리셋 출력             | 사용 가능                       |
 | `beaver checkpoints [run-id]`                     | 대기 중인 체크포인트 표시                                                                                    | 사용 가능                       |
 | `beaver answer <id> <response>`                   | 체크포인트에 응답                                                                                            | 사용 가능                       |
 | `beaver resume <run-id>`                          | 중단된 실행 상태를 `RUNNING`으로 변경                                                                        | 부분 구현: 스케줄러 재실행 없음 |
@@ -181,9 +183,9 @@ beaver run "TypeScript 타입 오류를 고치고 관련 회귀 테스트를 추
 beaver models
 beaver models --json
 
-# 명시적 라우팅과 실행 예산을 적용합니다.
-beaver run --provider codex --model codex --budget 4 "SQLite 마이그레이션을 점검해 줘"
-beaver run --profile claude-code/sonnet-4.6 --budget 6 "인증 경계를 검토해 줘"
+# 추천 후보를 명시적 공급자, 모델, 프로필로 제한합니다.
+beaver run --provider codex --model codex "SQLite 마이그레이션을 점검해 줘"
+beaver run --profile claude-code/sonnet-4.6 "인증 경계를 검토해 줘"
 
 # LLM 기반 목표 정제와 계획을 켭니다.
 BEAVER_REFINER=llm BEAVER_PLANNER=llm beaver run "인증 모듈을 정리해 줘"
@@ -200,16 +202,16 @@ beaver costs r-example --json
 
 체크포인트는 사용자 확인 전에는 실행을 진행하면 안 되는 지점을 SQLite에 기록합니다. 스키마가 지원하는 종류가 현재 표준 실행 경로에서 실제로 생성되는 종류보다 많습니다.
 
-| 종류                        | 현재 연결 상태                                                                  | 실제 응답 처리                                                                                         |
-| --------------------------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `goal-refinement`           | LLM 목표 정제에서 생성                                                          | `approve`, `reject`, `comment:<text>`                                                                  |
-| `plan-approval`             | Plan 실행 전에 생성                                                             | `approve`, `reject`, `comment:<text>`                                                                  |
-| `merge-conflict`            | 통합 충돌 뒤에 생성                                                             | `resolve`, `resolved`, `continue`면 진행. 그 밖의 비어 있지 않은 입력은 중단                           |
-| `escalation`                | 검토 에스컬레이션은 응답을 기다림. 인계 검증 실패 뒤에는 정보성 체크포인트 생성 | 검토에는 `approve`, `approved`, `yes`가 진행 응답. 인계 체크포인트로 이미 실패한 실행을 재개할 수 없음 |
-| `final-review`              | 통합 뒤에 생성                                                                  | `approve`, `reject`, `comment:<text>`                                                                  |
-| `goal-clarification`        | 지원 어휘이며 표준 조립에서는 생성하지 않음                                     | 비어 있지 않은 자유 입력                                                                               |
-| `risky-change-confirmation` | 훅과 스키마만 지원. 표준 조립에는 연결 안 됨                                    | `approve`, `reject`, `comment:<text>`                                                                  |
-| `budget-exceeded`           | 지원 어휘이며 표준 조립에서는 생성하지 않음                                     | `stop`, `increase`, `continue-once`                                                                    |
+| 종류                        | 현재 연결 상태                                                                   | 실제 응답 처리                                                                                         |
+| --------------------------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `model-route-approval`      | 부트스트랩 조언자가 오케스트레이터·역할별 라우트를 추천한 뒤 실제 계획 전에 생성 | `approve`, `reject`, `comment:<text>`                                                                  |
+| `goal-refinement`           | LLM 목표 정제에서 생성                                                           | `approve`, `reject`, `comment:<text>`                                                                  |
+| `plan-approval`             | Plan 실행 전에 생성                                                              | `approve`, `reject`, `comment:<text>`                                                                  |
+| `merge-conflict`            | 통합 충돌 뒤에 생성                                                              | `resolve`, `resolved`, `continue`면 진행. 그 밖의 비어 있지 않은 입력은 중단                           |
+| `escalation`                | 검토 에스컬레이션은 응답을 기다림. 인계 검증 실패 뒤에는 정보성 체크포인트 생성  | 검토에는 `approve`, `approved`, `yes`가 진행 응답. 인계 체크포인트로 이미 실패한 실행을 재개할 수 없음 |
+| `final-review`              | 통합 뒤에 생성                                                                   | `approve`, `reject`, `comment:<text>`                                                                  |
+| `goal-clarification`        | 지원 어휘이며 표준 조립에서는 생성하지 않음                                      | 비어 있지 않은 자유 입력                                                                               |
+| `risky-change-confirmation` | 훅과 스키마만 지원. 표준 조립에는 연결 안 됨                                     | `approve`, `reject`, `comment:<text>`                                                                  |
 
 ```bash
 beaver checkpoints
@@ -219,27 +221,36 @@ beaver answer cp-example "comment:공개 API는 유지하고 내부 구현만 �
 
 TTY의 같은 터미널 프롬프트에는 `approve`, `reject`, `comment 설명`처럼 입력할 수 있습니다. `comment 설명`은 내부에서 `comment:설명`으로 정규화되며, 잘못된 응답은 오류를 보여준 뒤 다시 묻습니다.
 
-`--auto-approve`는 `goal-refinement`, `plan-approval`, `final-review`만 자동 처리합니다. `--always-accept`는 PRD 검토 호출 자체를 건너뜁니다. 두 옵션의 위험은 서로 다르므로 재현 가능한 테스트 데이터나 완전히 격리된 자동화가 아니라면 기본값을 유지하세요.
+`--auto-approve`는 `goal-refinement`, `plan-approval`, `final-review`만 자동 처리하며 `model-route-approval`에는 절대 응답하지 않습니다. 모델 라우트 승인은 사람 또는 전용 `--approve-model-routes` 플래그가 맡습니다. `--always-accept`는 PRD 검토 호출 자체를 건너뜁니다. 각 플래그의 범위가 다르므로 재현 가능한 테스트 데이터나 완전히 격리된 자동화가 아니라면 기본값을 유지하세요.
 
 ## 모델 선택과 프롬프트
 
 ### 구현된 동작
 
-모델 라우터는 공급자를 호출하거나 작업을 재시도할 때마다 라우팅을 다시 계산합니다. 여러 후보를 뒤섞어 추측하는 대신, 다음 우선순위에서 가장 먼저 존재하는 선택자 하나만 사용합니다.
+실제 목표 정제, 계획, 작업 실행에 앞서 부트스트랩 조언자가 목표와 활성 모델 카탈로그를 받습니다. 조언자는 오케스트레이터와 `planner`, `coder`, `reviewer`, `tester`, `integrator`, `summarizer`의 구조화된 추천을 반환합니다. 추천안은 카탈로그를 기준으로 스키마 검증한 뒤 영속 `model-route-approval` 체크포인트에 기록합니다. 승인하면 실행 라우트로 고정하고, 거절하면 실행을 중단하며, 의견을 남기면 추천안을 다시 요청합니다.
 
-1. `--provider`, `--model`, `--profile` 또는 헤드리스 요청의 명시적 재정의
-2. Plan 작업의 `providerHint` / `modelHint`
-3. 역할별 라우팅
-4. 레지스트리 전역 기본값
+부트스트랩 호출은 운영체제 임시 디렉터리에서 조언자 전용 프롬프트로 실행합니다. 내장 Claude Code·Codex 전송 계층은 읽기 전용 작업 공간 권한을 적용하고 호출 뒤 임시 디렉터리를 삭제하며, 승인 전에는 일반 구현 에이전트 프롬프트를 합성하지 않습니다. 승인된 오케스트레이터 프로필은 활성화된 목표 정제 같은 제어 영역을 맡고, 별도로 승인된 `planner` 프로필은 LLM 계획 생성을 맡습니다.
 
-우선순위가 높은 선택자가 잘못되면 낮은 우선순위로 조용히 넘어가지 않고 오류로 종료합니다. 기본 역할 라우팅은 다음과 같습니다.
+부트스트랩 조언자는 활성화된 프론티어 등급 오케스트레이터를 우선합니다. 명시적인 실행 제약에서 허용되고 사용할 수 있다면 내장 1순위는 이동 별칭인 `claude-code/best`입니다. Anthropic은 `best`를 현재 사용할 수 있는 가장 강력한 모델 별칭으로 설명하며 별칭이 시간에 따라 바뀔 수 있다고 안내합니다. 자세한 내용은 [Claude Code 모델 설정](https://code.claude.com/docs/en/model-config)을 참고하세요. 재현 가능한 고정 실행에는 정확한 모델 이름을 사용할 수 있습니다.
+
+승인 뒤 모델 라우터는 공급자를 호출하거나 작업을 재시도할 때마다 라우팅을 다시 계산합니다. 다음 우선순위에서 가장 먼저 존재하는 선택자 하나만 사용합니다.
+
+1. `--model`, `--profile`, `--provider`와 `--model`의 조합 또는 이에 해당하는 헤드리스 요청의 정확한 모델·프로필 재정의
+2. 역할에 대해 승인된 추천 라우트
+3. Plan 작업의 `providerHint` / `modelHint`
+4. 역할별 라우팅
+5. 레지스트리 전역 기본값
+
+따라서 승인된 역할 라우트는 작업에 적힌 힌트보다 우선합니다. 우선순위가 높은 선택자가 잘못되면 낮은 우선순위로 조용히 넘어가지 않고 오류로 종료합니다. 레지스트리의 대체 기본 라우팅은 다음과 같습니다.
+
+공급자만 지정한 `--provider` 또는 헤드리스 선택자는 조언자가 볼 후보 카탈로그를 제한할 뿐, 승인된 역할별 모델 선택을 공급자 기본값으로 덮어쓰지 않습니다. 복구 가능한 공급자 실패가 발생하면 Beaver는 마지막으로 호출한 라우트를 기준으로 반대 공급자에 제한된 새 실행을 한 번만 시작하고, 그 대체 실행에서도 모델 라우트 승인을 새로 받습니다.
 
 | 역할                                                        | 기본 프로필              |
 | ----------------------------------------------------------- | ------------------------ |
 | `coder`                                                     | `codex/default`          |
 | `planner`, `reviewer`, `tester`, `integrator`, `summarizer` | `claude-code/sonnet-4.6` |
 
-`beaver models`는 현재 내장된 프로필과 확정된 프롬프트 프리셋을 보여 줍니다. 각 선택은 `source`, `role`, `task`, `profile`, `provider`, `model`과 함께 `model.route.selected` 이벤트로 기록됩니다. 실행 전체가 실패하고 기록된 사유가 사용량 한도, 호출 속도 제한, 할당량 같은 복구 가능 패턴과 일치하면 다른 공급자로 새 실행을 한 번 시작하고 `agent.provider.fallback`을 남깁니다.
+`beaver models`는 현재 내장된 프로필, 품질 등급, 오케스트레이터 적격성, 확정된 프롬프트 프리셋을 보여 줍니다. 각 선택은 `source`, `role`, `task`, `profile`, `provider`, `model`과 함께 `model.route.selected` 이벤트로 기록됩니다. 복구 가능한 공급자 대체 실행은 `agent.provider.fallback`을 남기며 Beaver의 비용 계산과는 별개입니다.
 
 senpi의 모델 프리셋 구조를 참고한 프롬프트 합성기도 현재 호출 경로에 연결되어 있습니다.
 
@@ -255,24 +266,23 @@ senpi의 모델 프리셋 구조를 참고한 프롬프트 합성기도 현재 �
 - 현재 내장 카탈로그는 Claude Code와 Codex 프로필에 집중되어 있습니다. 원격 모델 계열 3개와 로컬·OpenAI 호환 엔드포인트 적합성 검증은 계획 단계입니다.
 - 기능, 데이터 소재지, 문맥 적합성, 관측 품질, 예상 비용을 이용한 적격성 필터와 점수 기반 정책은 아직 범용화되지 않았습니다.
 - 변경 불가능한 카탈로그·정책 스냅샷, 전체 프롬프트 구성요소 명세, 암호화 프롬프트 스냅샷, `prompt.changed` 이벤트는 계획 단계입니다.
-- 병렬 호출 사이의 원자적 예산 예약과 공급자 요청 ID를 이용한 확정 비용 대조는 더 보강해야 합니다.
+- 공급자 요청 ID를 이용한 확정 사용량·비용 대조는 더 보강해야 합니다.
 
 상세 수용 조건은 [제품 기획서의 모델 레지스트리와 결정적 라우팅](./docs/product/multi-llm-workflow-engine-plan.md#7-모델-레지스트리와-결정적-라우팅)을 참고하세요.
 
-## 비용과 예산
+## 토큰·비용 계산
 
-`--budget <usd>` 옵션은 실행 지출을 가능한 범위에서 제한하며 현재 기본값은 USD 20입니다. Plan 경로에서는 별도 예산이 없는 작업에 USD 3을 적용하고, `BudgetManager`가 실행과 작업의 남은 금액 중 더 낮은 값을 어댑터에 전달합니다. PRD dispatcher는 현재 작업 ID 없이 coder를 호출하므로 실행 잔액만 적용되고 비용도 PRD 작업에 귀속되지 않습니다. 각 호출이 끝나면 사용량과 요율표로 계산한 비용을 `costs`와 `cost_ticks` 원장에 기록하고, 해당 실행·작업 누계를 같은 트랜잭션에서 갱신합니다.
+각 공급자 호출이 끝나면 `MeteredProviderAdapter`가 보고된 사용량을 검증하고 요율표로 USD 비용을 계산합니다. `CostLedger`는 호출을 `costs`에, 실시간 증분을 `cost_ticks`에 추가하고 같은 계산 데이터로 실행·작업 누계를 갱신합니다.
 
 ```bash
-beaver run --budget 3.50 "작은 API 회귀를 고쳐줘"
 beaver status
 beaver costs
 beaver costs --json
 ```
 
-`status`는 원장의 실제 작업 수와 비용 합계를 사용합니다. `costs`는 최근 실행을 기본으로 조회하며, 실행 ID를 지정하면 공급자·모델별 호출 수, 입력·출력 토큰, USD, 예산 잔액을 보여 줍니다.
+`status`는 원장의 실제 작업 수와 비용 합계를 사용합니다. `costs`는 최근 실행을 기본으로 조회하며, 실행 ID를 지정하면 공급자·모델별 호출 수, 입력·출력 토큰, 계산된 USD 비용을 보여 줍니다.
 
-현재 사전 검사는 이미 기록된 비용을 기준으로 다음 호출을 거부합니다. 하지만 공급자 사용량은 진행 중인 호출이 끝난 뒤 보고될 수 있고, 병렬 호출은 예산을 원자적으로 예약하지 않습니다. 따라서 실제 공급자 청구액이 설정값을 넘을 수 있습니다. `--budget`은 절대적인 결제 상한이 아니라 과도한 지출을 줄이기 위한 안전장치로 보세요.
+Beaver 자체는 **지출 상한, 임계값 경고, 비용 기준 자동 정지**를 적용하지 않습니다. 비용 계산은 관측용입니다. 강제 가능한 계정 한도가 필요하면 공급자 측 결제 제어를 사용하세요. 공급자 자체의 호출 속도, 할당량, 계정 한도 오류는 일반적인 제한형 대체 실행을 유발할 수 있습니다.
 
 ## 설정
 
@@ -293,7 +303,7 @@ beaver costs --json
 | `BEAVER_DISABLE_WIKI_HINTS=1`      | 체크포인트 위키 힌트 비활성화                                                                                                           |
 | `BEAVER_PARENT_RUN_ID=<id>`        | 후속 실행의 부모 실행 지정                                                                                                              |
 
-CLI에 `--provider`, `--model`, `--profile`, `--budget`을 지정하면 해당 실행 요청에 직접 반영됩니다. `--profile`은 `--provider` 또는 `--model`과 함께 사용할 수 없습니다. 조합이 잘못되었거나 프로필을 찾을 수 없으면 공급자를 호출하기 전에 실패합니다.
+CLI에 `--provider`, `--model`, `--profile`을 지정하면 해당 실행의 추천 범위를 제한합니다. `--profile`은 `--provider` 또는 `--model`과 함께 사용할 수 없습니다. 조합이 잘못되었거나 프로필을 찾을 수 없으면 실제 작업 전에 실패합니다.
 
 공급자별 추가 인수 환경 변수는 디버깅용 탈출구입니다. 정책을 약화할 수 있으므로 자동화에 고정하기 전에 실제 실행 인수를 점검하세요.
 
@@ -317,12 +327,14 @@ CLI에 `--provider`, `--model`, `--profile`, `--budget`을 지정하면 해당 �
 ```mermaid
 flowchart TB
     CLI["터미널 CLI"] --> API["beaver-ai 헤드리스 API"]
-    API --> ORCH["결정적 오케스트레이터"]
+    API --> ADVISOR["프론티어 우선 모델 조언자"]
+    ADVISOR --> APPROVAL["model-route-approval"]
+    APPROVAL --> ORCH["결정적 오케스트레이터"]
     ORCH --> ROUTE["역할·작업별 모델 라우터"]
     ROUTE --> PROMPT["공통 코어 · 모델 튜닝 · 역할 프롬프트"]
     PROMPT --> METER["비용 계측 공급자 어댑터"]
     METER --> ADAPTERS["Claude Code · Codex 어댑터"]
-    ORCH --> POLICY["예산 · 샌드박스 · 체크포인트 정책"]
+    ORCH --> POLICY["모델 승인 · 샌드박스 · 체크포인트 정책"]
     ORCH --> GIT["Git worktree · 통합"]
     ORCH --> DB["SQLite WAL · 실행 상태 · 추가 전용 감사/비용"]
     METER --> DB
@@ -390,10 +402,10 @@ Windows에서는 `packages\cli\dist\beaver.cmd --help`와 `packages\cli\dist\bea
 ## 안전 원칙
 
 - 실행 상태 전이는 결정적 코드만 관리합니다. LLM이 상태나 정책을 임의로 만들지 않습니다.
-- 현재 모델 선택기는 명시적 설정, 작업 힌트, 역할, 기본값 순서를 결정적으로 적용하고 선택 결과와 프롬프트 해시를 이벤트로 남깁니다.
+- 부트스트랩 조언자가 카탈로그 안에서 모델을 추천하면 실행은 `model-route-approval`에서 기다립니다. 이후 선택기는 명시적 설정, 승인된 역할 라우트, 작업 힌트, 역할 대체값, 레지스트리 기본값 순서를 결정적으로 적용하고 선택 결과와 프롬프트 해시를 이벤트로 남깁니다.
 - `BEAVER_REVIEWER=llm`으로 Plan 검토를 켜면 검토 모델은 작업 계약, 에이전트 요약, 실제 Git diff, 검증 출력과 산출물을 받습니다. 공급자 오류와 형식이 잘못된 검토 출력은 재시도로 처리합니다. 근거가 없을 때 재시도하라는 규칙은 프롬프트에만 있으며 코드가 구조적으로 강제하지는 않습니다. PRD 작업 검토는 `--always-accept`를 쓰지 않는 한 기본으로 실행됩니다.
 - 자동 테스트·빌드 실행 결과를 포함한 완전한 근거 묶음과 기능·데이터 정책 기반 적격성 필터는 아직 릴리스 기준으로 남아 있습니다.
-- 재시도, 대체 실행, 병렬성, 비용은 모두 상한이 있어야 합니다.
+- 재시도, 대체 실행, 병렬성은 제한하며 토큰 사용량과 계산된 비용은 계속 관측합니다.
 - 사용자 승인, 모델 선택, 프롬프트 해시, 도구 실행, 비용은 감사 가능한 이벤트로 남아야 합니다.
 - 사용자 소유의 `AGENTS.md`나 `CLAUDE.md`를 자동으로 덮어쓰지 않습니다.
 
@@ -406,7 +418,7 @@ Windows에서는 `packages\cli\dist\beaver.cmd --help`와 `packages\cli\dist\bea
 - 변경한 실행 계약
 - 실행한 검증 명령과 결과
 - 새 이벤트, 환경 변수, 마이그레이션 여부
-- 예산·정책·재개·공급자 대체 실행에 미치는 영향
+- 모델 승인·비용 계산·정책·재개·공급자 대체 실행에 미치는 영향
 
 ## 라이선스
 

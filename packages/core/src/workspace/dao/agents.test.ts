@@ -20,7 +20,6 @@ const baseInput: InsertAgentInput = {
   worktree_path: '/tmp/wt-a1',
   branch: 'feat/a1',
   status: 'IDLE',
-  budget_usd: 5,
 };
 
 beforeEach(() => {
@@ -30,8 +29,8 @@ beforeEach(() => {
     "INSERT INTO projects (id, name, root_path, created_at) VALUES ('p1', 'p', '/tmp', '2026-04-27T00:00:00Z')",
   );
   db.exec(
-    'INSERT INTO runs (id, project_id, goal, status, started_at, budget_usd) ' +
-      "VALUES ('run1', 'p1', 'g', 'RUNNING', '2026-04-27T00:00:00Z', 10)",
+    'INSERT INTO runs (id, project_id, goal, status, started_at) ' +
+      "VALUES ('run1', 'p1', 'g', 'RUNNING', '2026-04-27T00:00:00Z')",
   );
   db.exec(
     "INSERT INTO tasks (id, run_id, role, status) VALUES ('t1', 'run1', 'planner', 'PENDING')",

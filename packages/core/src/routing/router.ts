@@ -3,7 +3,14 @@ import { ModelProviderIdSchema, type ModelRouteSelector } from '../models/schema
 import type { ModelRegistry } from '../models/registry.js';
 import type { ResolvedModelProfile } from '../models/schema.js';
 
-export const MODEL_ROUTE_SOURCES = ['explicit', 'task', 'role', 'default'] as const;
+export const MODEL_ROUTE_SOURCES = [
+  'explicit',
+  'recommendation',
+  'orchestrator',
+  'task',
+  'role',
+  'default',
+] as const;
 export type ModelRouteSource = (typeof MODEL_ROUTE_SOURCES)[number];
 
 export interface TaskModelHints {
@@ -23,6 +30,8 @@ export interface ResolveModelRouteInput {
   role: TaskRole;
   /** Run/invocation override. Always wins when present. */
   explicit?: ModelRouteSelector;
+  /** User-approved LLM recommendation. Wins over planner-authored task hints. */
+  recommendation?: ModelRouteSelector;
   task?: TaskModelHints;
 }
 
@@ -75,7 +84,7 @@ function selectorFromTask(task: TaskModelHints | undefined): ModelRouteSelector 
  * Deterministic per-role resolver.
  *
  * Precedence is intentionally candidate-based instead of field-merging:
- * explicit override > task hint > role configuration > registry default.
+ * explicit override > approved recommendation > task hint > role configuration > registry default.
  * An invalid high-precedence candidate throws rather than silently falling
  * through to a cheaper or less capable model.
  */
@@ -104,6 +113,14 @@ export class ModelRouter {
       return routeFromProfile(input.role, 'explicit', this.registry.resolve(input.explicit));
     }
 
+    if (input.recommendation !== undefined) {
+      return routeFromProfile(
+        input.role,
+        'recommendation',
+        this.registry.resolve(input.recommendation),
+      );
+    }
+
     const taskSelector = selectorFromTask(input.task);
     if (taskSelector !== undefined) {
       return routeFromProfile(input.role, 'task', this.registry.resolve(taskSelector));
@@ -115,5 +132,18 @@ export class ModelRouter {
     }
 
     return routeFromProfile(input.role, 'default', this.defaultProfile);
+  }
+
+  listCandidates(selector?: ModelRouteSelector): readonly ResolvedModelProfile[] {
+    return this.registry.listCandidates(selector);
+  }
+
+  /** Select the frontier-preferred model that bootstraps planning and advice. */
+  resolveOrchestrator(selector?: ModelRouteSelector): ResolvedModelRoute {
+    return routeFromProfile(
+      'planner',
+      'orchestrator',
+      this.registry.recommendOrchestrator(selector),
+    );
   }
 }

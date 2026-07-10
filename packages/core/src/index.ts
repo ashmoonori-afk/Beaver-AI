@@ -5,7 +5,6 @@
 
 // types/
 export * from './types/usage.js';
-export * from './types/budget.js';
 export * from './types/artifact.js';
 export * from './types/event.js';
 export * from './types/tool.js';
@@ -25,16 +24,16 @@ export * from './models/defaults.js';
 export * from './routing/router.js';
 export * from './routing/defaults.js';
 export * from './routing/invocation.js';
+export * from './routing/recommendation.js';
 
 // prompts/ (common core + model tuning presets)
 export * from './prompts/presets.js';
 export * from './prompts/composer.js';
 export * from './prompts/defaults.js';
 
-// budget/
-export * from './budget/schema.js';
-export * from './budget/manager.js';
-export * from './budget/metered-adapter.js';
+// cost accounting/
+export * from './cost/manager.js';
+export * from './cost/metered-adapter.js';
 
 // agent-runtime/
 export * from './agent-runtime/schema.js';
@@ -70,9 +69,9 @@ export * from './review/evidence.js';
 export * from './sandbox/patterns.js';
 export * from './sandbox/classify.js';
 
-// budget/cost (rate_table -> USD helper)
-export * from './budget/cost.js';
-export * from './budget/seed.js';
+// cost (rate_table -> USD helper)
+export * from './cost/cost.js';
+export * from './cost/seed.js';
 
 // providers/_shared/
 export * from './providers/_shared/spawn.js';

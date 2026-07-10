@@ -10,8 +10,6 @@ import { color } from './colors.js';
 export interface PlanRenderOptions {
   /** Optional per-task estimated USD; missing entries omit the est line. */
   estUsd?: Record<string, number>;
-  /** Optional per-run cap, printed on the totals line. */
-  perRunCapUsd?: number;
 }
 
 const COL = 14;
@@ -59,7 +57,6 @@ export function renderPlan(plan: Plan, opts: PlanRenderOptions = {}): string {
     lines.push(`  ${' '.repeat(COL + ROLE_COL - 1)}${depsLine(task, est)}`);
   }
   lines.push('');
-  const cap = opts.perRunCapUsd === undefined ? '' : `  (per-run cap ${fmtUsd(opts.perRunCapUsd)})`;
-  lines.push(`  total est. ${fmtUsd(total)}${cap}`);
+  lines.push(`  total est. ${fmtUsd(total)}`);
   return lines.join('\n');
 }

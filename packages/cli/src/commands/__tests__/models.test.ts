@@ -13,8 +13,11 @@ describe('runModels', () => {
 
     expect(code).toBe(0);
     const text = output.mock.calls.map((call) => String(call[0])).join('');
-    expect(text).toContain('models: 2 profiles');
+    expect(text).toContain('models: 3 profiles');
     expect(text).toContain('profile id');
+    expect(text).toContain('capability');
+    expect(text).toContain('claude-code/best');
+    expect(text).toContain('frontier · moving alias · orchestrator:100');
     expect(text).toContain('claude-code/sonnet-4.6');
     expect(text).toContain('claude-sonnet-4-6');
     expect(text).toContain('beaver-claude');
@@ -38,9 +41,13 @@ describe('runModels', () => {
       default: boolean;
       providerDefault: boolean;
       promptPreset: string | null;
+      qualityTier: string;
+      movingAlias: boolean;
+      orchestratorEligible: boolean;
+      orchestratorPriority: number;
     }>;
-    expect(rows).toHaveLength(2);
-    expect(rows.find((row) => row.provider === 'claude-code')).toEqual({
+    expect(rows).toHaveLength(3);
+    expect(rows.find((row) => row.id === 'claude-code/sonnet-4.6')).toEqual({
       id: 'claude-code/sonnet-4.6',
       provider: 'claude-code',
       model: 'claude-sonnet-4-6',
@@ -48,6 +55,16 @@ describe('runModels', () => {
       default: true,
       providerDefault: true,
       promptPreset: 'beaver-claude',
+      qualityTier: 'balanced',
+      movingAlias: false,
+      orchestratorEligible: true,
+      orchestratorPriority: 50,
+    });
+    expect(rows.find((row) => row.id === 'claude-code/best')).toMatchObject({
+      qualityTier: 'frontier',
+      movingAlias: true,
+      orchestratorEligible: true,
+      orchestratorPriority: 100,
     });
     expect(rows.find((row) => row.provider === 'codex')).toMatchObject({
       family: 'codex',

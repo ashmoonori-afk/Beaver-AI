@@ -59,9 +59,12 @@ export async function runRun(argv: string[]): Promise<number> {
     .option('--provider <provider>', 'run-wide provider override (claude-code or codex)')
     .option('--model <model>', 'run-wide exact model override')
     .option('--profile <profile-id>', 'run-wide model profile override')
-    .option('--budget <usd>', 'hard run budget in USD')
     .option('--auto-approve', 'run non-interactively and approve human review gates')
     .option('--auto-approve-final-review', 'auto-approve the final-review checkpoint')
+    .option(
+      '--approve-model-routes',
+      'approve the LLM-recommended model route set non-interactively',
+    )
     .option(
       '--always-accept',
       'v0.2 M2.6 — skip the PRD reviewer (every coder iteration counts as pass)',
@@ -76,12 +79,12 @@ export async function runRun(argv: string[]): Promise<number> {
   const opts = cmd.opts<{
     autoApprove?: boolean;
     autoApproveFinalReview?: boolean;
+    approveModelRoutes?: boolean;
     replaceActive?: boolean;
     alwaysAccept?: boolean;
     provider?: string;
     model?: string;
     profile?: string;
-    budget?: string;
   }>();
   const goal = cmd.args.join(' ').trim();
   if (!goal) {
@@ -90,17 +93,13 @@ export async function runRun(argv: string[]): Promise<number> {
   }
   const cwd = process.cwd();
   const autoApprove = opts.autoApprove === true || opts.autoApproveFinalReview === true;
+  const approveModelRoutes = opts.approveModelRoutes === true;
   if (opts.provider !== undefined && opts.provider !== 'claude-code' && opts.provider !== 'codex') {
     printerr(color.error(`run: unsupported provider '${opts.provider}'`));
     return 2;
   }
   if (opts.profile !== undefined && (opts.provider !== undefined || opts.model !== undefined)) {
     printerr(color.error('run: --profile cannot be combined with --provider or --model'));
-    return 2;
-  }
-  const budgetUsd = opts.budget !== undefined ? Number(opts.budget) : undefined;
-  if (budgetUsd !== undefined && (!Number.isFinite(budgetUsd) || budgetUsd <= 0)) {
-    printerr(color.error('run: --budget must be a positive number'));
     return 2;
   }
   const route: ModelRouteSelector | undefined =
@@ -129,10 +128,10 @@ export async function runRun(argv: string[]): Promise<number> {
       return 1;
     }
   }
-  if (!process.stdin.isTTY && !autoApprove) {
+  if (!process.stdin.isTTY && (!autoApprove || !approveModelRoutes)) {
     printerr(
       color.error(
-        'run: interactive checkpoints require a TTY; use --auto-approve for CI or piped execution',
+        'run: non-interactive execution requires both --auto-approve and --approve-model-routes',
       ),
     );
     return 2;
@@ -147,11 +146,12 @@ export async function runRun(argv: string[]): Promise<number> {
     rootPath: cwd,
     dbPath,
     autoApproveFinalReview: autoApprove,
+    autoApproveModelRoutes: approveModelRoutes,
     alwaysAccept: opts.alwaysAccept === true,
     onRunCreated: ({ runId, provider }) => {
       currentRunId = runId;
       println(color.dim(`run: ${runId} · provider: ${provider}`));
-      if (autoApprove) return;
+      if (autoApprove && approveModelRoutes) return;
       checkpointSessions.at(-1)?.abort.abort();
       const abort = new AbortController();
       const promise = runCheckpointLoop({ dbPath, runId, signal: abort.signal });
@@ -190,6 +190,9 @@ export async function runRun(argv: string[]): Promise<number> {
     if (autoApprove) {
       println(color.dim('run: human review gates will be auto-approved'));
     }
+    if (approveModelRoutes) {
+      println(color.dim('run: the recommended model route set will be auto-approved'));
+    }
     // Follow-up runs can supply a parent id through the environment.
     const parentRunId = process.env['BEAVER_PARENT_RUN_ID'];
     const result = await beaver.run({
@@ -197,7 +200,6 @@ export async function runRun(argv: string[]): Promise<number> {
       signal: runAbort.signal,
       ...(parentRunId !== undefined && parentRunId.length > 0 ? { parentRunId } : {}),
       ...(route !== undefined ? { route } : {}),
-      ...(budgetUsd !== undefined ? { budgetUsd } : {}),
     });
     println(color.dim(`run: provider = ${result.provider}`));
     if (result.routes.length > 0) {

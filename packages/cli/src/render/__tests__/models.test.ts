@@ -10,6 +10,10 @@ const row: ModelListRow = {
   default: false,
   providerDefault: false,
   promptPreset: null,
+  qualityTier: 'frontier',
+  movingAlias: true,
+  orchestratorEligible: true,
+  orchestratorPriority: 75,
 };
 
 describe('renderModels', () => {
@@ -17,6 +21,7 @@ describe('renderModels', () => {
     const output = renderModels([row]);
     expect(output).toContain('  -');
     expect(output).toContain('provider/profile');
+    expect(output).toContain('frontier · moving alias · orchestrator:75');
     expect(output.endsWith('  -')).toBe(true);
   });
 

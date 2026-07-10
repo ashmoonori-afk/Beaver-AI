@@ -1,4 +1,4 @@
-// Usage / CostEstimate per docs/models/cost-budget.md.
+// Provider-reported token usage and its calculated per-call USD cost.
 // Internal tracking is (tokensIn, tokensOut, model); USD is derived
 // per ProviderAdapter.cost() against the rate_table.
 //

@@ -2,7 +2,7 @@
 // contract by spawning the `codex` CLI.
 //
 // Wiring: _shared/spawn.ts (process) + parse.ts (translation) +
-// _shared/kill.ts (signals) + budget/cost.ts (USD) + shim-install.ts
+// _shared/kill.ts (signals) + cost accounting (USD) + shim-install.ts
 // (PATH-shim sandbox enforcement on POSIX).
 //
 // The post-run filesystem audit (audit.ts -> agent.shell.bypass-attempt)
@@ -14,7 +14,7 @@
 
 import { writeFileSync } from 'node:fs';
 
-import { computeCost } from '../../budget/cost.js';
+import { computeCost } from '../../cost/cost.js';
 import type { AgentEvent } from '../../types/event.js';
 import type {
   Capabilities,
@@ -56,18 +56,26 @@ export interface CodexAdapterOptions {
 
 /** Arguments supported by the current Codex CLI. Global approval policy must
  *  precede `exec`; placing it after the subcommand is rejected by clap. */
-export function codexExecArgs(extraArgs: readonly string[] = []): string[] {
+export function codexExecArgs(extraArgs: readonly string[] = [], readOnly = false): string[] {
+  if (
+    readOnly &&
+    extraArgs.some((arg) =>
+      ['--sandbox', '-s', '--dangerously-bypass-approvals-and-sandbox'].includes(arg),
+    )
+  ) {
+    throw new Error('Codex read-only sessions cannot override the sandbox');
+  }
   return [
     '--ask-for-approval',
     'never',
     'exec',
     '--json',
+    ...extraArgs,
     '--sandbox',
-    'workspace-write',
+    readOnly ? 'read-only' : 'workspace-write',
     '--skip-git-repo-check',
     '--color',
     'never',
-    ...extraArgs,
   ];
 }
 
@@ -94,7 +102,9 @@ export class CodexAdapter implements ProviderAdapter {
     const extraEnvArgs = (process.env['BEAVER_CODEX_EXTRA_ARGS'] ?? '')
       .split(/\s+/)
       .filter((s) => s.length > 0);
-    const args = productionMode ? codexExecArgs(extraEnvArgs) : [...(this.opts.defaultArgs ?? [])];
+    const args = productionMode
+      ? codexExecArgs(opts.readOnly === true ? [] : extraEnvArgs, opts.readOnly === true)
+      : [...(this.opts.defaultArgs ?? [])];
     // `codex` is Beaver's logical "use configured default" model id. Exact
     // upstream ids are forwarded with -m when a registry profile supplies one.
     if (productionMode && opts.model !== undefined && opts.model !== 'codex') {
@@ -106,7 +116,6 @@ export class CodexAdapter implements ProviderAdapter {
     const textChunks: string[] = [];
     let totalUsage: Usage = { ...ZERO_USAGE };
     let timedOut = false;
-    let budgetExceeded = false;
 
     if (productionMode) {
       const fullPrompt = (opts.systemPrompt ? opts.systemPrompt + '\n\n' : '') + opts.prompt;
@@ -173,14 +182,6 @@ export class CodexAdapter implements ProviderAdapter {
             tokensOut: totalUsage.tokensOut + stream.tokensOut,
             model: stream.model,
           };
-          if (opts.budget) {
-            const c = this.cost(totalUsage);
-            if (c.usd >= opts.budget.usd) {
-              budgetExceeded = true;
-              await killGracefully(spawned.child);
-              break;
-            }
-          }
         } else if (stream.type === 'output_delta') {
           textChunks.push(stream.text);
         }
@@ -192,15 +193,13 @@ export class CodexAdapter implements ProviderAdapter {
 
     const exitCode = await spawned.exit;
 
-    const status: RunStatus = budgetExceeded
-      ? 'budget_exceeded'
-      : timedOut
-        ? 'timeout'
-        : opts.signal?.aborted
-          ? 'aborted'
-          : exitCode === 0
-            ? 'ok'
-            : 'failed';
+    const status: RunStatus = timedOut
+      ? 'timeout'
+      : opts.signal?.aborted
+        ? 'aborted'
+        : exitCode === 0
+          ? 'ok'
+          : 'failed';
 
     writeFileSync(
       transcriptPath,

@@ -67,8 +67,8 @@ describe('parseSectionEdits', () => {
   });
 
   it('parses a bracketed PRD section edit', () => {
-    expect(parseSectionEdits('comment:[prd:goals] add latency budget')).toEqual({
-      'prd:goals': 'add latency budget',
+    expect(parseSectionEdits('comment:[prd:goals] add a latency target')).toEqual({
+      'prd:goals': 'add a latency target',
     });
   });
 

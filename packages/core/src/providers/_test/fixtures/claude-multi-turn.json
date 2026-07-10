@@ -1,18 +1,18 @@
 {
-  "name": "claude-budget-exceeded",
+  "name": "claude-multi-turn",
   "events": [
     { "type": "message_delta", "text": "turn 1" },
     { "type": "usage", "tokensIn": 100, "tokensOut": 100, "model": "test-model" },
     { "type": "message_delta", "text": "turn 2" },
     { "type": "usage", "tokensIn": 100, "tokensOut": 100, "model": "test-model" },
-    { "type": "message_delta", "text": "turn 3 (over cap)" },
+    { "type": "message_delta", "text": "turn 3" },
     { "type": "usage", "tokensIn": 100, "tokensOut": 100, "model": "test-model" },
-    { "type": "message_delta", "text": "turn 4 (must NOT reach)" },
+    { "type": "message_delta", "text": "turn 4" },
     { "type": "stop" }
   ],
   "finalResult": {
     "status": "ok",
-    "summary": "fixture supplies a final but adapter aborts before reading it",
+    "summary": "fixture completed every turn",
     "artifacts": [],
     "usage": { "tokensIn": 0, "tokensOut": 0, "model": "test-model" },
     "rawTranscriptPath": ".beaver-transcript.jsonl"

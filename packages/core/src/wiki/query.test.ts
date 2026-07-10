@@ -9,6 +9,7 @@ import { ClaudeCodeAdapter } from '../providers/claude-code/adapter.js';
 import { closeDb, openDb, type Db } from '../workspace/db.js';
 import { runMigrations } from '../workspace/migrate.js';
 import { insertRate } from '../workspace/dao/rate_table.js';
+import type { ProviderAdapter, RunOptions } from '../types/provider.js';
 
 import { ensureWiki } from './bootstrap.js';
 import { askWiki, queryWiki } from './query.js';
@@ -105,6 +106,37 @@ describe('queryWiki (structured hint)', () => {
 });
 
 describe('askWiki (free-form natural-language)', () => {
+  it('invokes the query adapter with the rendered prompt', async () => {
+    seedDecisionPage('run-auth-1.md', '# Decision\n\nUse JWT auth.\n');
+    let receivedOptions: RunOptions | null = null;
+    const adapter: ProviderAdapter = {
+      name: 'capture',
+      capabilities: [],
+      cost: (usage) => ({
+        usd: 0,
+        tokensIn: usage.tokensIn,
+        tokensOut: usage.tokensOut,
+      }),
+      run: async (options) => {
+        receivedOptions = options;
+        return {
+          status: 'ok',
+          summary: 'ok',
+          finalAssistantMessage: JSON.stringify({ answer: 'Use JWT auth.' }),
+          artifacts: [],
+          usage: { tokensIn: 1, tokensOut: 1, model: 'capture' },
+          rawTranscriptPath: '/tmp/capture.jsonl',
+        };
+      },
+    };
+
+    await expect(
+      askWiki({ wikiRoot, question: 'What did we decide?', adapter }),
+    ).resolves.toMatchObject({ answer: 'Use JWT auth.' });
+    expect(receivedOptions).not.toBeNull();
+    expect((receivedOptions as unknown as RunOptions).prompt.length).toBeGreaterThan(0);
+  });
+
   it("returns 'no relevant info' when the wiki has no pages at all", async () => {
     const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'beaver-empty-ask-'));
     try {

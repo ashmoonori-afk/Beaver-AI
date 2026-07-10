@@ -94,13 +94,13 @@ describe('makeLlmRefiner', () => {
     const refiner = makeLlmRefiner({ adapter });
     await refiner({
       rawGoal: 'todo app',
-      sectionEdits: { 'prd:goals': 'add latency budget' },
+      sectionEdits: { 'prd:goals': 'add a latency target' },
     });
     const runMock = adapter.run as unknown as ReturnType<typeof vi.fn>;
     const args = runMock.mock.calls[0]?.[0] as RunOptions;
     expect(args.prompt).toMatch(/SECTION EDITS/);
     expect(args.prompt).toMatch(/prd:goals/);
-    expect(args.prompt).toMatch(/add latency budget/);
+    expect(args.prompt).toMatch(/add a latency target/);
   });
 
   it('threads priorResponse into the prompt', async () => {

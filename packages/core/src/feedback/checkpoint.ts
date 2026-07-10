@@ -22,28 +22,29 @@ import type { Db } from '../workspace/db.js';
 export const CHECKPOINT_KINDS = [
   'goal-clarification',
   'goal-refinement',
+  'model-route-approval',
   'plan-approval',
   'risky-change-confirmation',
   'merge-conflict',
   'escalation',
   'final-review',
-  'budget-exceeded',
 ] as const;
 
 export const CheckpointKindSchema = z.enum(CHECKPOINT_KINDS);
 export type CheckpointKind = z.infer<typeof CheckpointKindSchema>;
 
 // Per-kind response shapes. Free-form `comment:<text>` is supported on
-// approve-style checkpoints (plan-approval, risky-change, final-review) per
+// approve-style checkpoints (model-route, plan, risky-change, final-review) per
 // docs/models/ux-flow.md.
 const ApproveRejectComment = z
   .string()
   .refine(
-    (s) => s === 'approve' || s === 'reject' || s.startsWith('comment:'),
+    (s) =>
+      s === 'approve' ||
+      s === 'reject' ||
+      (s.startsWith('comment:') && s.slice('comment:'.length).trim().length > 0),
     "expected 'approve' | 'reject' | 'comment:<text>'",
   );
-
-const BudgetExceededResponse = z.enum(['stop', 'increase', 'continue-once']);
 
 const FreeFormResponse = z.string().min(1, 'response must be non-empty');
 
@@ -52,12 +53,12 @@ const RESPONSE_SCHEMAS: Record<CheckpointKind, z.ZodType<string>> = {
   // Phase 7: refinement-pass checkpoint. User approves the enriched
   // goal, rejects to restart, or comments to thread an amendment.
   'goal-refinement': ApproveRejectComment,
+  'model-route-approval': ApproveRejectComment,
   'plan-approval': ApproveRejectComment,
   'risky-change-confirmation': ApproveRejectComment,
   'merge-conflict': FreeFormResponse,
   escalation: FreeFormResponse,
   'final-review': ApproveRejectComment,
-  'budget-exceeded': BudgetExceededResponse,
 };
 
 export interface PostCheckpointInput {

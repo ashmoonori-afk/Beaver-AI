@@ -45,7 +45,6 @@ beforeEach(() => {
     goal: 'meter this',
     status: 'COMPLETED',
     started_at: new Date().toISOString(),
-    budget_usd: 10,
   });
   insertCost(db, {
     run_id: 'r-costs',
@@ -81,8 +80,9 @@ describe('runCosts', () => {
     const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
     const code = await runCosts(['--json']);
     expect(code).toBe(0);
-    const parsed = JSON.parse(String(output.mock.calls[0]![0])) as { spentUsd: number };
+    const parsed = JSON.parse(String(output.mock.calls[0]![0])) as Record<string, unknown>;
     expect(parsed.spentUsd).toBe(0.25);
+    expect(Object.keys(parsed).sort()).toEqual(['groups', 'runId', 'spentUsd']);
     output.mockRestore();
   });
 });

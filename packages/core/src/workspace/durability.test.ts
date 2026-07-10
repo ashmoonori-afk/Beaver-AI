@@ -34,8 +34,8 @@ describe('durability', () => {
     a.exec(`
       INSERT INTO projects (id, name, root_path, created_at)
       VALUES ('p1', 'p', '/', '2026-04-27T00:00:00Z');
-      INSERT INTO runs (id, project_id, goal, status, started_at, budget_usd)
-      VALUES ('r1', 'p1', 'g', 'RUNNING', '2026-04-27T00:00:00Z', 20);
+      INSERT INTO runs (id, project_id, goal, status, started_at)
+      VALUES ('r1', 'p1', 'g', 'RUNNING', '2026-04-27T00:00:00Z');
     `);
     closeDb(a);
 
@@ -63,6 +63,7 @@ describe('durability', () => {
       '004_log_lines',
       '005_cost_ticks',
       '006_cost_task_attribution',
+      '007_remove_budget_columns',
     ]);
     expect(second.applied).toEqual([]);
     expect(second.skipped).toEqual([
@@ -72,6 +73,7 @@ describe('durability', () => {
       '004_log_lines',
       '005_cost_ticks',
       '006_cost_task_attribution',
+      '007_remove_budget_columns',
     ]);
   });
 });

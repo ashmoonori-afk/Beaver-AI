@@ -65,7 +65,6 @@ describe('runStatus', () => {
       goal: 'do thing',
       status: 'RUNNING',
       started_at: new Date().toISOString(),
-      budget_usd: 20,
     });
     closeDb(db);
 
