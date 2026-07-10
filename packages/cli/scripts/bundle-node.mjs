@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Copy the build-time Node binary into `packages/cli/dist/node[.exe]`
-// so the desktop installer can ship a self-contained sidecar and end
+// so terminal release archives can ship a self-contained runtime and
 // users don't need a system-installed Node.
 //
 // Implementation: `process.execPath` points at the Node currently

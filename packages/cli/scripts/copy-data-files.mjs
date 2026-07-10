@@ -38,6 +38,11 @@ const COPIES = [
 
   // v0.2 PRD prompts (prd-author.md + ralph-prompt.md).
   ['packages/core/src/prd/prompts', 'prd-prompts'],
+
+  // Self-contained terminal launchers included in release archives.
+  ['packages/cli/assets/beaver', 'beaver'],
+  ['packages/cli/assets/beaver.cmd', 'beaver.cmd'],
+  ['packages/cli/assets/README.txt', 'README.txt'],
 ];
 
 function copyRecursive(src, dest) {
@@ -71,6 +76,9 @@ function main() {
       process.exit(1);
     }
     copyRecursive(src, dest);
+    if (destRel === 'beaver' && process.platform !== 'win32') {
+      fs.chmodSync(dest, 0o755);
+    }
     console.log(`[copy-data-files] ${srcRel} -> dist/${destRel}`);
   }
 }

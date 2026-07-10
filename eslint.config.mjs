@@ -11,12 +11,12 @@ export default tseslint.config(
       '**/build/**',
       '**/.beaver/**',
       '**/coverage/**',
-      // Rust build outputs (Tauri copies bundled JS resources here on build).
+      // Generated build outputs.
       '**/target/**',
       // Build-time scripts that legitimately use console.* for progress.
       'packages/cli/scripts/**',
       'pnpm-lock.yaml',
-      // Beaver-generated user artifacts (browser HTML/JS, etc).
+      // Beaver-generated user artifacts.
       // These belong to the user, not the source tree.
       'OUTPUT/**',
       'runs/**',

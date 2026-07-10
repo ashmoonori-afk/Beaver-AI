@@ -1,12 +1,4 @@
-name: release
-
-# Phase 4D.3 + 4D.4 — release CI scaffold + cross-OS matrix.
-#
-# Triggered on tag push (v*). Builds the desktop app on Windows, Linux,
-# and macOS in parallel. Each runner uploads its own artifacts to a
-# single draft GitHub Release. Code-signing (Tauri updater + macOS
-# notarization) is opt-in via repo secrets — when absent, the build
-# still produces unsigned artifacts (4D.0 lock: self-signed channel).
+name: release-cli
 
 on:
   push:
@@ -24,20 +16,14 @@ jobs:
       matrix:
         include:
           - os: windows-latest
-            target: windows
-            bundle_paths: |
-              packages/desktop/src-tauri/target/release/bundle/msi/*.msi
-              packages/desktop/src-tauri/target/release/bundle/nsis/*-setup.exe
-          - os: ubuntu-22.04
-            target: linux
-            bundle_paths: |
-              packages/desktop/src-tauri/target/release/bundle/deb/*.deb
-              packages/desktop/src-tauri/target/release/bundle/appimage/*.AppImage
-          # macOS removed from the release repo's CI on 2026-04-30 —
-          # the queued macos-13 runner blocks the workflow from
-          # finalising while Apple-side notarization secrets are
-          # not configured for this repo. dev (Beaver-AI-Dev) keeps
-          # the macos-13 entry for build verification.
+            target: windows-x64
+            archive: beaver-cli-windows-x64.zip
+          - os: ubuntu-latest
+            target: linux-x64
+            archive: beaver-cli-linux-x64.tar.gz
+          - os: macos-latest
+            target: macos
+            archive: beaver-cli-macos.tar.gz
 
     steps:
       - uses: actions/checkout@v4
@@ -51,40 +37,40 @@ jobs:
           node-version: 22
           cache: pnpm
 
-      - uses: dtolnay/rust-toolchain@stable
-
-      - name: Install Linux build deps
-        if: matrix.target == 'linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
-
-      - name: Cache cargo + tauri target
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            packages/desktop/src-tauri/target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('packages/desktop/src-tauri/Cargo.lock') }}
-
       - run: pnpm install --frozen-lockfile
+      - run: pnpm check
 
-      # 4D.7 — bundle the CLI into a single ESM file the Tauri shell
-      # ships next to the desktop binary (resourceDir/sidecar/bin.mjs).
-      # Tauri's beforeBuildCommand also runs this, but doing it here
-      # gives a clear failure surface if esbuild breaks.
-      - run: pnpm --filter @beaver-ai/cli build
+      - name: Package Windows archive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Compress-Archive -Path packages/cli/dist/* -DestinationPath ${{ matrix.archive }}
 
-      - name: Tauri build (windows / linux)
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: pnpm --filter @beaver-ai/desktop tauri build
+      - name: Package POSIX archive
+        if: runner.os != 'Windows'
+        run: tar -C packages/cli/dist -czf ${{ matrix.archive }} .
 
-      - name: Upload artifacts to GitHub Release
-        uses: softprops/action-gh-release@v2
+      - name: Smoke Windows archive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $smokeDir = Join-Path $env:RUNNER_TEMP 'beaver-cli-smoke'
+          Expand-Archive -Path '${{ matrix.archive }}' -DestinationPath $smokeDir -Force
+          & (Join-Path $smokeDir 'beaver.cmd') --help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & (Join-Path $smokeDir 'beaver.cmd') models --json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Smoke POSIX archive
+        if: runner.os != 'Windows'
+        run: |
+          smoke_dir="$RUNNER_TEMP/beaver-cli-smoke"
+          mkdir -p "$smoke_dir"
+          tar -xzf "${{ matrix.archive }}" -C "$smoke_dir"
+          "$smoke_dir/beaver" --help
+          "$smoke_dir/beaver" models --json
+
+      - uses: softprops/action-gh-release@v2
         with:
           draft: true
           generate_release_notes: true
-          files: ${{ matrix.bundle_paths }}
+          files: ${{ matrix.archive }}

@@ -1,0 +1,12 @@
+#!/usr/bin/env sh
+set -eu
+
+DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+if [ -x "$DIR/node" ] && sh -c '"$1" --version >/dev/null 2>&1' sh "$DIR/node" 2>/dev/null; then
+  exec "$DIR/node" "$DIR/bin.mjs" "$@"
+fi
+if command -v node >/dev/null 2>&1; then
+  exec node "$DIR/bin.mjs" "$@"
+fi
+echo "beaver: bundled Node runtime is unavailable and node is not on PATH" >&2
+exit 1
