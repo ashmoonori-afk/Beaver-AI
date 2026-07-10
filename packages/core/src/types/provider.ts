@@ -29,6 +29,8 @@ export type RunStatus = z.infer<typeof RunStatusSchema>;
 export interface RunOptions {
   prompt: string;
   workdir: string;
+  /** Exact upstream model selected by the model router. */
+  model?: string;
   systemPrompt?: string;
   tools?: ToolSpec[];
   timeoutMs?: number;
@@ -44,6 +46,12 @@ export const RunResultSchema = z.object({
   artifacts: z.array(ArtifactRefSchema),
   usage: UsageSchema,
   finalAssistantMessage: z.string().optional(),
+  evidence: z
+    .object({
+      workspaceDiff: z.string(),
+      verificationOutput: z.string().optional(),
+    })
+    .optional(),
   rawTranscriptPath: z.string().min(1),
 });
 export type RunResult = z.infer<typeof RunResultSchema>;

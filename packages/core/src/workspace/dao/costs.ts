@@ -11,6 +11,7 @@ import type { Db } from '../db.js';
 export const CostRowSchema = z.object({
   id: z.number().int(),
   run_id: z.string(),
+  task_id: z.string().nullable(),
   agent_id: z.string().nullable(),
   provider: z.string(),
   tokens_in: z.number().int(),
@@ -23,6 +24,7 @@ export type CostRow = z.infer<typeof CostRowSchema>;
 
 export interface InsertCostInput {
   run_id: string;
+  task_id?: string | null;
   agent_id?: string | null;
   provider: string;
   tokens_in: number;
@@ -35,11 +37,13 @@ export interface InsertCostInput {
 export function insertCost(db: Db, input: InsertCostInput): CostRow {
   const info = db
     .prepare(
-      `INSERT INTO costs (run_id, agent_id, provider, tokens_in, tokens_out, usd, model, ts)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO costs
+         (run_id, task_id, agent_id, provider, tokens_in, tokens_out, usd, model, ts)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       input.run_id,
+      input.task_id ?? null,
       input.agent_id ?? null,
       input.provider,
       input.tokens_in,
@@ -78,5 +82,12 @@ export function sumCostsByAgent(db: Db, agentId: string): number {
   const row = db
     .prepare('SELECT COALESCE(SUM(usd), 0) AS total FROM costs WHERE agent_id = ?')
     .get(agentId) as { total: number };
+  return row.total;
+}
+
+export function sumCostsByTask(db: Db, taskId: string): number {
+  const row = db
+    .prepare('SELECT COALESCE(SUM(usd), 0) AS total FROM costs WHERE task_id = ?')
+    .get(taskId) as { total: number };
   return row.total;
 }

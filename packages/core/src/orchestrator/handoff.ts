@@ -11,18 +11,13 @@
 
 import { findPlanCycle } from '../plan/cycle.js';
 import type { Plan, TaskRole } from '../plan/schema.js';
+import { DEFAULT_ROLE_PROVIDER } from '../routing/defaults.js';
+import type { ModelProviderId } from '../models/schema.js';
 
-export type ProviderId = 'claude-code' | 'codex';
+export type ProviderId = ModelProviderId;
 
 /** Per-role default provider, derived from D10 (the role × provider matrix). */
-export const ROLE_DEFAULT_PROVIDER: Record<TaskRole, ProviderId> = {
-  planner: 'claude-code',
-  coder: 'codex',
-  reviewer: 'claude-code',
-  tester: 'claude-code',
-  integrator: 'claude-code',
-  summarizer: 'claude-code',
-};
+export const ROLE_DEFAULT_PROVIDER: Readonly<Record<TaskRole, ProviderId>> = DEFAULT_ROLE_PROVIDER;
 
 /** Providers each role is allowed to use (default + alternates). */
 export const ROLE_ALLOWED_PROVIDERS: Record<TaskRole, readonly ProviderId[]> = {

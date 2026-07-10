@@ -20,24 +20,29 @@ import type { AgentEvent } from '../../types/event.js';
 
 import { ClaudeStreamEventSchema, type ClaudeStreamEvent } from './protocol.js';
 
-/** Try to parse one stdout line into a known stream event. */
-export function parseLine(line: string): ClaudeStreamEvent | null {
+/** Parse every canonical event represented by one JSONL row. Real Claude
+ * rows may contain text, tool calls, and usage together. */
+export function parseLineEvents(line: string): ClaudeStreamEvent[] {
   let raw: unknown;
   try {
     raw = JSON.parse(line);
   } catch {
-    return null;
+    return [];
   }
   // First: our internal/mock-cli protocol.
   const internal = ClaudeStreamEventSchema.safeParse(raw);
-  if (internal.success) return internal.data;
+  if (internal.success) return [internal.data];
 
   // Second: real Claude Code stream-json output. Lift the bits we use.
   if (raw !== null && typeof raw === 'object') {
-    const lifted = liftRealClaudeEvent(raw as Record<string, unknown>);
-    if (lifted) return lifted;
+    return liftRealClaudeEvents(raw as Record<string, unknown>);
   }
-  return null;
+  return [];
+}
+
+/** Backward-compatible single-event view used by narrow parser callers. */
+export function parseLine(line: string): ClaudeStreamEvent | null {
+  return parseLineEvents(line)[0] ?? null;
 }
 
 interface ClaudeRealAssistantContent {
@@ -62,36 +67,43 @@ interface ClaudeRealAssistantMessage {
   usage?: ClaudeRealUsage;
 }
 
-function liftRealClaudeEvent(raw: Record<string, unknown>): ClaudeStreamEvent | null {
+function liftRealClaudeEvents(raw: Record<string, unknown>): ClaudeStreamEvent[] {
+  const events: ClaudeStreamEvent[] = [];
   const t = raw.type;
-  // assistant message with content: emit message_delta. Falls through to
-  // the usage block (below) for rollup-only messages so we don't lose
-  // token counts on the final no-content turn.
   if (t === 'assistant' && typeof raw.message === 'object' && raw.message !== null) {
     const msg = raw.message as ClaudeRealAssistantMessage;
     const text = (msg.content ?? [])
       .filter((c) => c.type === 'text' && typeof c.text === 'string')
       .map((c) => c.text as string)
       .join('');
-    if (text.length > 0) return { type: 'message_delta', text };
-    // No text — check for a tool_use block before falling through to
-    // the usage rollup. Real Claude emits one assistant event per
-    // tool call; if we don't lift it here, the event bus loses the
-    // signal entirely.
-    const tool = (msg.content ?? []).find(
-      (c) => c.type === 'tool_use' && typeof c.name === 'string',
-    );
-    if (tool && typeof tool.name === 'string') {
-      return {
+    if (text.length > 0) events.push({ type: 'message_delta', text });
+    for (const tool of (msg.content ?? []).filter(
+      (content) => content.type === 'tool_use' && typeof content.name === 'string',
+    )) {
+      events.push({
         type: 'tool_use',
-        name: tool.name,
+        name: tool.name as string,
         ...(tool.input !== undefined ? { input: tool.input } : {}),
-      };
+      });
     }
-    // text + tool_use empty → fall through; usage block handles rollup.
+    if (
+      typeof msg.usage?.input_tokens === 'number' &&
+      typeof msg.usage.output_tokens === 'number'
+    ) {
+      events.push({
+        type: 'usage',
+        tokensIn: msg.usage.input_tokens,
+        tokensOut: msg.usage.output_tokens,
+        ...(typeof msg.usage.cache_read_input_tokens === 'number'
+          ? { cachedInputTokens: msg.usage.cache_read_input_tokens }
+          : {}),
+        model: msg.model ?? 'claude',
+      });
+    }
+    return events;
   }
-  // result event: final response + cost. Surfaces error subtypes verbatim
-  // so api.ts fallback logic can match "usage limit" / "rate limit" etc.
+
+  // Result is authoritative for final text, total usage, and exact USD.
   if (t === 'result') {
     const isError =
       raw.is_error === true || (typeof raw.subtype === 'string' && raw.subtype.startsWith('error'));
@@ -102,37 +114,33 @@ function liftRealClaudeEvent(raw: Record<string, unknown>): ClaudeStreamEvent | 
           : typeof raw.subtype === 'string'
             ? raw.subtype
             : 'unknown error';
-      return { type: 'message_delta', text: `[claude error] ${reason}` };
+      events.push({ type: 'message_delta', text: `[claude error] ${reason}`, final: true });
+    } else if (typeof raw.result === 'string') {
+      events.push({ type: 'message_delta', text: raw.result, final: true });
     }
-    if (typeof raw.result === 'string') {
-      return { type: 'message_delta', text: raw.result };
-    }
-  }
-  // usage rollup attached to assistant.message — lift if input/output present
-  if (
-    t === 'assistant' &&
-    typeof raw.message === 'object' &&
-    raw.message !== null &&
-    typeof (raw.message as ClaudeRealAssistantMessage).usage === 'object'
-  ) {
-    const u = (raw.message as ClaudeRealAssistantMessage).usage as ClaudeRealUsage;
-    if (typeof u.input_tokens === 'number' && typeof u.output_tokens === 'number') {
+    const u = raw.usage as ClaudeRealUsage | undefined;
+    if (u && typeof u.input_tokens === 'number' && typeof u.output_tokens === 'number') {
+      const modelUsage =
+        typeof raw.modelUsage === 'object' && raw.modelUsage !== null
+          ? Object.keys(raw.modelUsage as Record<string, unknown>)
+          : [];
       const cached =
         typeof u.cache_read_input_tokens === 'number' ? u.cache_read_input_tokens : undefined;
-      return {
+      events.push({
         type: 'usage',
         tokensIn: u.input_tokens,
         tokensOut: u.output_tokens,
         ...(cached !== undefined ? { cachedInputTokens: cached } : {}),
-        model:
-          typeof (raw.message as ClaudeRealAssistantMessage).model === 'string'
-            ? ((raw.message as ClaudeRealAssistantMessage).model as string)
-            : 'claude',
-      };
+        ...(typeof raw.total_cost_usd === 'number' ? { reportedCostUsd: raw.total_cost_usd } : {}),
+        cumulative: true,
+        model: modelUsage.length === 1 ? modelUsage[0]! : 'claude',
+      });
     }
+    events.push({ type: 'stop', reason: typeof raw.subtype === 'string' ? raw.subtype : 'result' });
+    return events;
   }
   // system/init or other meta events: ignore quietly
-  return null;
+  return events;
 }
 
 /** Map a parsed stream event to an AgentEvent ready for the event bus. */
@@ -159,6 +167,7 @@ export function toAgentEvent(e: ClaudeStreamEvent, source = 'agent'): AgentEvent
           tokensIn: e.tokensIn,
           tokensOut: e.tokensOut,
           ...(e.cachedInputTokens !== undefined ? { cachedInputTokens: e.cachedInputTokens } : {}),
+          ...(e.reportedCostUsd !== undefined ? { reportedCostUsd: e.reportedCostUsd } : {}),
           model: e.model,
         },
       };

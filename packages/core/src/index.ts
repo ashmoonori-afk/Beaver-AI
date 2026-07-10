@@ -15,8 +15,26 @@ export * from './types/provider.js';
 export * from './plan/schema.js';
 export * from './plan/cycle.js';
 
+// models/ (profiles + family inference + immutable registry)
+export * from './models/schema.js';
+export * from './models/family.js';
+export * from './models/registry.js';
+export * from './models/defaults.js';
+
+// routing/ (explicit > task > role > default)
+export * from './routing/router.js';
+export * from './routing/defaults.js';
+export * from './routing/invocation.js';
+
+// prompts/ (common core + model tuning presets)
+export * from './prompts/presets.js';
+export * from './prompts/composer.js';
+export * from './prompts/defaults.js';
+
 // budget/
 export * from './budget/schema.js';
+export * from './budget/manager.js';
+export * from './budget/metered-adapter.js';
 
 // agent-runtime/
 export * from './agent-runtime/schema.js';
@@ -46,6 +64,7 @@ export * from './planning/prompt.js';
 // review/ (Phase 1-A — real reviewer, no more always-accept)
 export * from './review/llm-reviewer.js';
 export * from './review/prompt.js';
+export * from './review/evidence.js';
 
 // sandbox/
 export * from './sandbox/patterns.js';
@@ -53,6 +72,7 @@ export * from './sandbox/classify.js';
 
 // budget/cost (rate_table -> USD helper)
 export * from './budget/cost.js';
+export * from './budget/seed.js';
 
 // providers/_shared/
 export * from './providers/_shared/spawn.js';
@@ -86,6 +106,8 @@ export * from './wiki/checkpoint-hook.js';
 // workspace/ (SQLite ledger)
 export * from './workspace/db.js';
 export * from './workspace/migrate.js';
+export * from './workspace/project-id.js';
+export * from './workspace/task-id.js';
 export * from './workspace/dao/projects.js';
 export * from './workspace/dao/runs.js';
 export * from './workspace/dao/plans.js';

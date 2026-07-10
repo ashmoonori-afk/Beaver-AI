@@ -16,6 +16,7 @@ import path from 'node:path';
 
 import {
   abortMerge,
+  commitWorktreeChanges,
   createWorktree,
   mergeBranchInto,
   removeWorktree,
@@ -31,11 +32,14 @@ import {
 import { insertEvent } from '../workspace/dao/events.js';
 import { insertPlan } from '../workspace/dao/plans.js';
 import { updateRunStatus } from '../workspace/dao/runs.js';
+import { insertTask, updateTaskStatus } from '../workspace/dao/tasks.js';
+import { taskLedgerId } from '../workspace/task-id.js';
 
 import { waitForAnswer } from '../feedback/checkpoint.js';
 import type { Planner } from '../planning/llm-planner.js';
 import type { DispatchResult } from '../prd/dispatcher.js';
 import { recordMetric } from '../metrics.js';
+import { collectWorkspaceDiff } from '../review/evidence.js';
 import { freezePrd } from '../prd/freeze.js';
 import { renderRefinementAsMarkdown } from '../prd/render.js';
 import type { WikiQueryFn } from '../wiki/checkpoint-hook.js';
@@ -71,6 +75,8 @@ export interface OrchestratorContext {
   db: Db;
   runId: string;
   goal: string;
+  /** Cancels provider work and human checkpoint waits. */
+  signal?: AbortSignal;
   /** Pre-built plan. Optional when `planner` is supplied — the planner
    *  callback constructs one from the approved refinement after the
    *  REFINING_GOAL phase. Existing tests pass `plan` directly and skip
@@ -197,6 +203,11 @@ export async function runOrchestrator(ctx: OrchestratorContext): Promise<Orchest
   const submittedAtMs = Date.now();
   let confirmedAtMs: number | null = null;
   let usedPrdPath = false;
+  if (ctx.signal?.aborted) {
+    const next = applyTransition(ctx, state, { type: 'ABORT', reason: 'run signal aborted' });
+    updateRunStatus(ctx.db, ctx.runId, 'ABORTED');
+    return { finalState: next };
+  }
 
   // W.11 — optional refinement pass. INITIALIZED -> REFINING_GOAL -> PLANNING
   // via GOAL_REFINEMENT_STARTED + GOAL_REFINED. Without ctx.refiner the
@@ -239,17 +250,22 @@ export async function runOrchestrator(ctx: OrchestratorContext): Promise<Orchest
   try {
     plan = await resolvePlan(ctx, refinement);
   } catch (err) {
-    const next = applyTransition(ctx, state, {
-      type: 'FAIL',
-      reason: err instanceof Error ? err.message : String(err),
-    });
-    updateRunStatus(ctx.db, ctx.runId, 'FAILED');
+    const aborted = ctx.signal?.aborted === true;
+    const next = applyTransition(
+      ctx,
+      state,
+      aborted
+        ? { type: 'ABORT', reason: 'run signal aborted while planning' }
+        : { type: 'FAIL', reason: err instanceof Error ? err.message : String(err) },
+    );
+    updateRunStatus(ctx.db, ctx.runId, aborted ? 'ABORTED' : 'FAILED');
     return { finalState: next };
   }
   if (!ctx.refiner) {
     state = applyTransition(ctx, state, { type: 'PLAN_DRAFTED' });
   }
   await persistPlanV1(ctx, plan, runsRoot);
+  persistPlanTasks(ctx, plan);
   // Phase 1-A — instantiate the reviewer lazily once we have the plan.
   // ctx.makeReviewer wins over ctx.reviewer when both are set.
   if (ctx.makeReviewer) {
@@ -408,7 +424,10 @@ async function runGoalRefinement(
     // ctx.repoRoot is unset (test path that does not care about
     // draft persistence stays unaffected).
     if (ctx.repoRoot) {
-      void writePrdDraft(ctx.repoRoot, ctx.goal, refinement);
+      // Freeze may run immediately when ready=true, so the draft write must
+      // finish first. The helper already swallows filesystem errors; awaiting
+      // it removes a race without turning the draft into a hard dependency.
+      await writePrdDraft(ctx.repoRoot, ctx.goal, refinement);
     }
 
     // v0.2.2 — even when the refiner self-approves with ready=true,
@@ -459,6 +478,8 @@ async function runGoalRefinement(
     // surfaces a clear FAILED state rather than an infinite loop.
     const refinementTimeoutMs = ctx.refinementTimeoutMs ?? 30 * 60 * 1000;
     const ac = new AbortController();
+    const abortFromRun = (): void => ac.abort();
+    ctx.signal?.addEventListener('abort', abortFromRun, { once: true });
     const timer = setTimeout(() => ac.abort(), refinementTimeoutMs);
     let response: string;
     try {
@@ -467,18 +488,26 @@ async function runGoalRefinement(
         signal: ac.signal,
       });
     } catch (err) {
-      const next = applyTransition(ctx, state, {
-        type: 'FAIL',
-        reason: ac.signal.aborted
-          ? `goal-refinement checkpoint not answered within ${refinementTimeoutMs} ms`
-          : err instanceof Error
-            ? err.message
-            : String(err),
-      });
-      updateRunStatus(ctx.db, ctx.runId, 'FAILED');
+      const aborted = ctx.signal?.aborted === true;
+      const next = applyTransition(
+        ctx,
+        state,
+        aborted
+          ? { type: 'ABORT', reason: 'run signal aborted during goal refinement' }
+          : {
+              type: 'FAIL',
+              reason: ac.signal.aborted
+                ? `goal-refinement checkpoint not answered within ${refinementTimeoutMs} ms`
+                : err instanceof Error
+                  ? err.message
+                  : String(err),
+            },
+      );
+      updateRunStatus(ctx.db, ctx.runId, aborted ? 'ABORTED' : 'FAILED');
       return { state: next, refinement };
     } finally {
       clearTimeout(timer);
+      ctx.signal?.removeEventListener('abort', abortFromRun);
     }
 
     if (APPROVE_RESPONSES.has(response)) {
@@ -609,11 +638,53 @@ async function runExecuteReviewSequential(
   //   - escalate → post 'review-escalation' checkpoint, user
   //                 approves to proceed or rejects to FAIL
   //
-  // Tasks share one worktree (sequential). Phase 2-A's parallel path
-  // takes over when ctx.maxParallelTasks > 1.
+  // Git repositories get one isolated worktree per task even in sequential
+  // mode; non-git test/library workspaces fall back to the supplied root.
   for (let i = 0; i < plan.tasks.length; i += 1) {
     const task = plan.tasks[i]!;
     const isLast = i === plan.tasks.length - 1;
+    const repoRoot = ctx.repoRoot ?? process.cwd();
+    let isolatedItem: IntegrateItem | null = null;
+    if (fs.existsSync(path.join(repoRoot, '.git'))) {
+      const worktreePath = path.join(
+        ctx.worktreesRoot ?? path.join(repoRoot, '.beaver', 'worktrees', ctx.runId),
+        task.id,
+      );
+      try {
+        await fs.promises.mkdir(path.dirname(worktreePath), { recursive: true });
+        const handle = await createWorktree({
+          repoRoot,
+          runId: ctx.runId,
+          agentId: task.id,
+          path: worktreePath,
+        });
+        isolatedItem = {
+          task,
+          branch: handle.branch,
+          worktreePath,
+        };
+        insertEvent(ctx.db, {
+          run_id: ctx.runId,
+          ts: now(),
+          source: SOURCE,
+          type: 'task.workspace.created',
+          payload_json: JSON.stringify({
+            taskId: task.id,
+            branch: handle.branch,
+            workdir: worktreePath,
+          }),
+        });
+      } catch (error) {
+        const next = applyTransition(ctx, state, {
+          type: 'FAIL',
+          reason: `task workspace failed (task=${task.id}): ${error instanceof Error ? error.message : String(error)}`,
+        });
+        updateTaskStatus(ctx.db, taskLedgerId(ctx.runId, task.id), 'FAILED');
+        updateRunStatus(ctx.db, ctx.runId, 'FAILED');
+        return next;
+      }
+    }
+    const taskWorkdir = isolatedItem?.worktreePath ?? repoRoot;
 
     // review-pass: TASK_DISPATCHED denotes the EXECUTING-entry event
     // for a fresh dispatch. After the first task, REVIEW_DONE already
@@ -629,15 +700,29 @@ async function runExecuteReviewSequential(
     let attempt = 0;
     let outcome: 'accept' | 'fail' = 'fail';
     while (attempt <= MAX_REVIEWER_RETRIES) {
-      const result = await dispatchTask(ctx, task);
+      updateTaskStatus(ctx.db, taskLedgerId(ctx.runId, task.id), 'RUNNING');
+      const result = await attachWorkspaceEvidence(
+        await dispatchTask(ctx, task, { workdir: taskWorkdir }),
+        taskWorkdir,
+      );
       if (result.status !== 'ok') {
-        const next = applyTransition(ctx, state, {
-          type: 'FAIL',
-          reason: `task-${result.status}: ${result.summary} (task=${task.id})`,
-        });
-        updateRunStatus(ctx.db, ctx.runId, 'FAILED');
+        const aborted = result.status === 'aborted' || ctx.signal?.aborted === true;
+        updateTaskStatus(ctx.db, taskLedgerId(ctx.runId, task.id), aborted ? 'ABORTED' : 'FAILED');
+        const next = applyTransition(
+          ctx,
+          state,
+          aborted
+            ? { type: 'ABORT', reason: `task aborted (task=${task.id})` }
+            : {
+                type: 'FAIL',
+                reason: `task-${result.status}: ${result.summary} (task=${task.id})`,
+              },
+        );
+        if (isolatedItem) await safeRemoveWorktree(repoRoot, isolatedItem);
+        updateRunStatus(ctx.db, ctx.runId, aborted ? 'ABORTED' : 'FAILED');
         return next;
       }
+      updateTaskStatus(ctx.db, taskLedgerId(ctx.runId, task.id), 'REVIEWING');
       state = applyTransition(ctx, state, { type: 'TASK_COMPLETED' });
 
       const verdict = await reviewResult(ctx, task.id, result);
@@ -670,6 +755,7 @@ async function runExecuteReviewSequential(
         type: 'FAIL',
         reason: `review-${verdict.verdict}: ${verdict.reason} (task=${task.id})`,
       });
+      if (isolatedItem) await safeRemoveWorktree(repoRoot, isolatedItem);
       updateRunStatus(ctx.db, ctx.runId, 'FAILED');
       return next;
     }
@@ -680,9 +766,41 @@ async function runExecuteReviewSequential(
         type: 'FAIL',
         reason: `review: failed to converge after ${MAX_REVIEWER_RETRIES + 1} attempts (task=${task.id})`,
       });
+      if (isolatedItem) await safeRemoveWorktree(repoRoot, isolatedItem);
+      updateTaskStatus(ctx.db, taskLedgerId(ctx.runId, task.id), 'FAILED');
       updateRunStatus(ctx.db, ctx.runId, 'FAILED');
       return next;
     }
+
+    if (isolatedItem) {
+      try {
+        await commitWorktreeChanges({
+          workdir: isolatedItem.worktreePath,
+          message: `beaver: complete ${task.id}`,
+        });
+        const integrated = await integrateItem(ctx, repoRoot, isolatedItem);
+        if (integrated !== 'integrated') {
+          updateTaskStatus(ctx.db, taskLedgerId(ctx.runId, task.id), 'FAILED');
+          const next = applyTransition(ctx, state, {
+            type: 'FAIL',
+            reason: `task integration aborted (task=${task.id})`,
+          });
+          updateRunStatus(ctx.db, ctx.runId, 'FAILED');
+          return next;
+        }
+      } catch (error) {
+        await safeRemoveWorktree(repoRoot, isolatedItem);
+        updateTaskStatus(ctx.db, taskLedgerId(ctx.runId, task.id), 'FAILED');
+        const next = applyTransition(ctx, state, {
+          type: 'FAIL',
+          reason: `task integration failed (task=${task.id}): ${error instanceof Error ? error.message : String(error)}`,
+        });
+        updateRunStatus(ctx.db, ctx.runId, 'FAILED');
+        return next;
+      }
+    }
+
+    updateTaskStatus(ctx.db, taskLedgerId(ctx.runId, task.id), 'COMPLETED');
 
     if (isLast) {
       state = applyTransition(ctx, state, { type: 'FINAL_REVIEW_REQUESTED' });
@@ -804,6 +922,7 @@ async function runExecuteReviewParallel(
         const task = ready[0];
         if (!task) break;
         taskState.set(task.id, 'running');
+        updateTaskStatus(ctx.db, taskLedgerId(ctx.runId, task.id), 'RUNNING');
         inFlight += 1;
         spawnWorker(task);
       }
@@ -840,6 +959,7 @@ async function runExecuteReviewParallel(
           const verdict = await runDispatchAndReviewParallel(ctx, task, worktreePath);
           if (verdict.outcome === 'reject') {
             taskState.set(task.id, 'failed');
+            updateTaskStatus(ctx.db, taskLedgerId(ctx.runId, task.id), 'FAILED');
             runFailReason = runFailReason ?? verdict.reason;
             // Best-effort worktree cleanup so .beaver/ doesn't leak.
             try {
@@ -848,18 +968,24 @@ async function runExecuteReviewParallel(
               /* leave the dir; user can clean up manually */
             }
           } else {
+            const commit = await commitWorktreeChanges({
+              workdir: worktreePath,
+              message: `beaver: complete ${task.id}`,
+            });
             taskState.set(task.id, 'reviewed');
+            updateTaskStatus(ctx.db, taskLedgerId(ctx.runId, task.id), 'REVIEWING');
             integrateQueue.push({ task, branch: handle.branch, worktreePath });
             insertEvent(ctx.db, {
               run_id: ctx.runId,
               ts: now(),
               source: SOURCE,
               type: 'task.completed',
-              payload_json: JSON.stringify({ taskId: task.id }),
+              payload_json: JSON.stringify({ taskId: task.id, autoCommitted: commit.committed }),
             });
           }
         } catch (err) {
           taskState.set(task.id, 'failed');
+          updateTaskStatus(ctx.db, taskLedgerId(ctx.runId, task.id), 'FAILED');
           runFailReason =
             runFailReason ??
             `worker-error (task=${task.id}): ${err instanceof Error ? err.message : String(err)}`;
@@ -893,8 +1019,10 @@ async function runExecuteReviewParallel(
           const merged = await integrateItem(ctx, repoRoot, item);
           if (merged === 'integrated') {
             taskState.set(item.task.id, 'integrated');
+            updateTaskStatus(ctx.db, taskLedgerId(ctx.runId, item.task.id), 'COMPLETED');
           } else {
             taskState.set(item.task.id, 'failed');
+            updateTaskStatus(ctx.db, taskLedgerId(ctx.runId, item.task.id), 'FAILED');
             runFailReason = runFailReason ?? `merge-conflict-aborted (task=${item.task.id})`;
           }
         }
@@ -911,8 +1039,15 @@ async function runExecuteReviewParallel(
   });
 
   if (runFailReason !== null) {
-    const next = applyTransition(ctx, state, { type: 'FAIL', reason: runFailReason });
-    updateRunStatus(ctx.db, ctx.runId, 'FAILED');
+    const aborted = ctx.signal?.aborted === true;
+    const next = applyTransition(
+      ctx,
+      state,
+      aborted
+        ? { type: 'ABORT', reason: 'run signal aborted during parallel execution' }
+        : { type: 'FAIL', reason: runFailReason },
+    );
+    updateRunStatus(ctx.db, ctx.runId, aborted ? 'ABORTED' : 'FAILED');
     return next;
   }
 
@@ -924,10 +1059,7 @@ async function runExecuteReviewParallel(
   return state;
 }
 
-interface ParallelTaskOutcome {
-  outcome: 'accept' | 'reject';
-  reason?: string;
-}
+type ParallelTaskOutcome = { outcome: 'accept' } | { outcome: 'reject'; reason: string };
 
 async function runDispatchAndReviewParallel(
   ctx: OrchestratorContext,
@@ -936,7 +1068,10 @@ async function runDispatchAndReviewParallel(
 ): Promise<ParallelTaskOutcome> {
   let attempt = 0;
   while (attempt <= MAX_REVIEWER_RETRIES) {
-    const result = await dispatchTask(ctx, task, { workdir });
+    const result = await attachWorkspaceEvidence(
+      await dispatchTask(ctx, task, { workdir }),
+      workdir,
+    );
     if (result.status !== 'ok') {
       return { outcome: 'reject', reason: `task-${result.status}: ${result.summary}` };
     }
@@ -1127,7 +1262,7 @@ async function runFinalReview(ctx: OrchestratorContext, startState: RunState): P
  * Auto-skip path: when `ctx.autoApprovePlan === true` OR the env
  * `BEAVER_AUTO_APPROVE_PLAN=1` is set, the orchestrator fires
  * PLAN_APPROVED directly and returns. This is the legacy programmatic
- * path used by tests and the convenience API; production CLI/desktop
+ * path used by tests and the convenience API; the interactive terminal
  * leaves it false so the renderer can show an Approve button.
  *
  * Otherwise: post a `plan-approval` checkpoint with a human-readable
@@ -1168,6 +1303,8 @@ async function runPlanApproval(
 
   const planApprovalTimeoutMs = ctx.planApprovalTimeoutMs ?? 30 * 60 * 1000;
   const ac = new AbortController();
+  const abortFromRun = (): void => ac.abort();
+  ctx.signal?.addEventListener('abort', abortFromRun, { once: true });
   const timer = setTimeout(() => ac.abort(), planApprovalTimeoutMs);
   let response: string;
   try {
@@ -1186,6 +1323,7 @@ async function runPlanApproval(
     return next;
   } finally {
     clearTimeout(timer);
+    ctx.signal?.removeEventListener('abort', abortFromRun);
   }
 
   const decision = response.trim().toLowerCase();
@@ -1422,6 +1560,19 @@ async function persistPlanV1(
   });
 }
 
+function persistPlanTasks(ctx: OrchestratorContext, plan: Plan): void {
+  for (const task of plan.tasks) {
+    insertTask(ctx.db, {
+      id: taskLedgerId(ctx.runId, task.id),
+      run_id: ctx.runId,
+      role: task.role,
+      status: 'PENDING',
+      depends_on_json: JSON.stringify(task.dependsOn),
+      ...(task.budgetUsd !== undefined ? { budget_usd: task.budgetUsd } : {}),
+    });
+  }
+}
+
 async function dispatchTask(
   ctx: OrchestratorContext,
   task: Task,
@@ -1442,6 +1593,19 @@ async function reviewResult(
   return { verdict: 'accept', reason: 'no-reviewer-configured' };
 }
 
+async function attachWorkspaceEvidence(result: RunResult, workdir: string): Promise<RunResult> {
+  const workspaceDiff = await collectWorkspaceDiff(workdir);
+  return {
+    ...result,
+    evidence: {
+      workspaceDiff,
+      ...(result.evidence?.verificationOutput !== undefined
+        ? { verificationOutput: result.evidence.verificationOutput }
+        : {}),
+    },
+  };
+}
+
 async function pollForAnswer(
   ctx: OrchestratorContext,
   checkpointId: string,
@@ -1450,6 +1614,7 @@ async function pollForAnswer(
   const timeout = ctx.pollTimeoutMs ?? 60_000;
   const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
+    if (ctx.signal?.aborted) return null;
     const row: CheckpointRow | null = getCheckpoint(ctx.db, checkpointId);
     if (row && row.status === 'answered') return row.response;
     await sleep(interval);

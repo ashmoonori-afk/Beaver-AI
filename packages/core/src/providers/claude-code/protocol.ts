@@ -11,6 +11,8 @@ import { z } from 'zod';
 export const ClaudeMessageDeltaSchema = z.object({
   type: z.literal('message_delta'),
   text: z.string(),
+  /** True for the authoritative `result.result` text. */
+  final: z.boolean().optional(),
 });
 
 export const ClaudeToolUseSchema = z.object({
@@ -32,6 +34,10 @@ export const ClaudeUsageSchema = z.object({
   tokensOut: z.number().int().nonnegative(),
   /** Phase 8 — Anthropic prompt cache hits (input tokens served from cache). */
   cachedInputTokens: z.number().int().nonnegative().optional(),
+  /** Provider-authoritative total from result.total_cost_usd. */
+  reportedCostUsd: z.number().nonnegative().optional(),
+  /** Result usage replaces earlier per-message deltas instead of adding. */
+  cumulative: z.boolean().optional(),
   model: z.string().min(1),
 });
 

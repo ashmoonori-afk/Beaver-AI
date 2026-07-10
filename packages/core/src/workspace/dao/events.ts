@@ -53,6 +53,21 @@ export function listEventsByRun(db: Db, runId: string): EventRow[] {
   return rows.map((r) => EventRowSchema.parse(r));
 }
 
+/** Return events after an append-only id cursor. This is the canonical
+ *  primitive for terminal `logs --follow`; callers never need to reload the
+ *  full transcript or risk duplicate output between polls. */
+export function listEventsSince(db: Db, runId: string, sinceId: number, limit = 5_000): EventRow[] {
+  const rows = db
+    .prepare(
+      `SELECT * FROM events
+       WHERE run_id = ? AND id > ?
+       ORDER BY id
+       LIMIT ?`,
+    )
+    .all(runId, sinceId, limit);
+  return rows.map((row) => EventRowSchema.parse(row));
+}
+
 export function listEventsByType(db: Db, runId: string, type: string): EventRow[] {
   const rows = db
     .prepare('SELECT * FROM events WHERE run_id = ? AND type = ? ORDER BY ts, id')

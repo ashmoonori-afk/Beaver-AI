@@ -6,7 +6,6 @@
 // four; the underlying modules stay independently testable.
 
 import { writeFileSync } from 'node:fs';
-import path from 'node:path';
 
 import { computeCost } from '../../budget/cost.js';
 import type { AgentEvent } from '../../types/event.js';
@@ -23,8 +22,9 @@ import type { Db } from '../../workspace/db.js';
 
 import { killGracefully } from '../_shared/kill.js';
 import { spawnAdapterCli } from '../_shared/spawn.js';
+import { allocateTranscriptPath } from '../_shared/transcript.js';
 
-import { parseLine, toAgentEvent } from './parse.js';
+import { parseLineEvents, toAgentEvent } from './parse.js';
 
 const SUMMARY_MAX_CHARS = 500;
 const ZERO_USAGE: Usage = { tokensIn: 0, tokensOut: 0, model: '?' };
@@ -77,17 +77,26 @@ export class ClaudeCodeAdapter implements ProviderAdapter {
             'acceptEdits',
             ...extraEnvArgs,
           ];
+    if (this.opts.defaultArgs === undefined && opts.model !== undefined) {
+      args.push('--model', opts.model);
+    }
+    if (this.opts.defaultArgs === undefined && opts.budget !== undefined) {
+      args.push('--max-budget-usd', String(opts.budget.usd));
+    }
+    if (this.opts.defaultArgs === undefined && opts.systemPrompt !== undefined) {
+      args.push('--append-system-prompt', opts.systemPrompt);
+    }
     // Production path: pass the prompt as the last positional arg
     // (Claude `claude --print "<prompt>"` accepts it). Test path: defaultArgs
     // already includes the fixture path; the prompt is unused by mock-cli.
     if (this.opts.defaultArgs === undefined) {
-      const fullPrompt = (opts.systemPrompt ? opts.systemPrompt + '\n\n' : '') + opts.prompt;
-      args.push(fullPrompt);
+      args.push(opts.prompt);
     }
-    const transcriptPath = path.join(opts.workdir, '.beaver-transcript.jsonl');
+    const transcriptPath = allocateTranscriptPath(opts.workdir, this.name);
 
     const transcript: AgentEvent[] = [];
     const textChunks: string[] = [];
+    let finalText: string | undefined;
     let totalUsage: Usage = { ...ZERO_USAGE };
     let timedOut = false;
     let budgetExceeded = false;
@@ -122,30 +131,56 @@ export class ClaudeCodeAdapter implements ProviderAdapter {
 
     try {
       for await (const line of spawned.lines) {
-        const stream = parseLine(line);
-        if (!stream) continue;
+        for (const stream of parseLineEvents(line)) {
+          const event = toAgentEvent(stream);
+          transcript.push(event);
+          opts.onEvent?.(event);
 
-        const event = toAgentEvent(stream);
-        transcript.push(event);
-        opts.onEvent?.(event);
-
-        if (stream.type === 'usage') {
-          totalUsage = {
-            tokensIn: totalUsage.tokensIn + stream.tokensIn,
-            tokensOut: totalUsage.tokensOut + stream.tokensOut,
-            model: stream.model,
-          };
-          if (opts.budget) {
-            const c = this.cost(totalUsage);
-            if (c.usd >= opts.budget.usd) {
-              budgetExceeded = true;
-              await killGracefully(spawned.child);
-              break;
+          if (stream.type === 'usage') {
+            const model = stream.model === 'claude' && opts.model ? opts.model : stream.model;
+            totalUsage = stream.cumulative
+              ? {
+                  tokensIn: stream.tokensIn,
+                  tokensOut: stream.tokensOut,
+                  ...(stream.cachedInputTokens !== undefined
+                    ? { cachedInputTokens: stream.cachedInputTokens }
+                    : {}),
+                  ...(stream.reportedCostUsd !== undefined
+                    ? { reportedCostUsd: stream.reportedCostUsd }
+                    : {}),
+                  model,
+                }
+              : {
+                  tokensIn: totalUsage.tokensIn + stream.tokensIn,
+                  tokensOut: totalUsage.tokensOut + stream.tokensOut,
+                  ...((totalUsage.cachedInputTokens ?? 0) + (stream.cachedInputTokens ?? 0) > 0
+                    ? {
+                        cachedInputTokens:
+                          (totalUsage.cachedInputTokens ?? 0) + (stream.cachedInputTokens ?? 0),
+                      }
+                    : {}),
+                  ...((totalUsage.reportedCostUsd ?? 0) + (stream.reportedCostUsd ?? 0) > 0
+                    ? {
+                        reportedCostUsd:
+                          (totalUsage.reportedCostUsd ?? 0) + (stream.reportedCostUsd ?? 0),
+                      }
+                    : {}),
+                  model,
+                };
+            if (opts.budget) {
+              const c = this.cost(totalUsage);
+              if (c.usd >= opts.budget.usd) {
+                budgetExceeded = true;
+                await killGracefully(spawned.child);
+                break;
+              }
             }
+          } else if (stream.type === 'message_delta') {
+            if (stream.final) finalText = stream.text;
+            else textChunks.push(stream.text);
           }
-        } else if (stream.type === 'message_delta') {
-          textChunks.push(stream.text);
         }
+        if (budgetExceeded) break;
       }
     } finally {
       if (timeoutId) clearTimeout(timeoutId);
@@ -171,7 +206,7 @@ export class ClaudeCodeAdapter implements ProviderAdapter {
     );
 
     const stderr = spawned.stderr();
-    const fullText = textChunks.join('');
+    const fullText = finalText ?? textChunks.join('');
     const summary =
       fullText.slice(0, SUMMARY_MAX_CHARS) ||
       (stderr.length > 0 ? stderr.slice(0, SUMMARY_MAX_CHARS) : `status=${status}`);

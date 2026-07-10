@@ -27,6 +27,7 @@ TypeScript shape:
       acceptanceCriteria: string[];   // verifiable "done" signals
       capabilitiesNeeded: string[];   // tags from { "file-edit", "web", "sandbox", "streaming", "custom-tools" }
       providerHint?: "claude-code" | "codex";  // optional; orchestrator picks per role-default if omitted
+      modelHint?: string;             // optional exact model id for per-task routing
       budgetUsd?: number;             // optional per-task cap
     }>;
     createdAt: string;                // ISO-8601, current time

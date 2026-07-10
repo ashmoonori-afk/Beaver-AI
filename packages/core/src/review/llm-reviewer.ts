@@ -2,10 +2,8 @@
 //
 // Phase 1-A — was a stub returning `accept` for everything. The new
 // reviewer calls a ProviderAdapter with the task contract + agent
-// result, parses one of three verdicts, and returns. Parse failures
-// fall through to `accept` (fail-open) to avoid stalling the run on
-// reviewer hiccups; the orchestrator's audit log records the parse
-// error so a misbehaving reviewer is investigable.
+// result, parses one of three verdicts, and returns. Missing evidence,
+// provider errors, and malformed output fail closed as retry/escalate.
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -42,9 +40,7 @@ export function makeLlmReviewer(opts: MakeLlmReviewerOptions): Reviewer {
   return async (taskId, result) => {
     const task = opts.tasksById.get(taskId);
     if (!task) {
-      // Reviewer can't reason without a task — accept and move on so
-      // the run isn't deadlocked on a missing-context bug.
-      return { verdict: 'accept', reason: `reviewer: no task in dictionary for id=${taskId}` };
+      return { verdict: 'escalate', reason: `reviewer: no task in dictionary for id=${taskId}` };
     }
 
     const { systemPrompt, userPrompt } = buildReviewerPrompt({ task, result });
@@ -61,36 +57,36 @@ export function makeLlmReviewer(opts: MakeLlmReviewerOptions): Reviewer {
       raw = adapterResult.finalAssistantMessage ?? adapterResult.summary;
     } catch (err) {
       return {
-        verdict: 'accept',
+        verdict: 'retry',
         reason: `reviewer adapter failed: ${err instanceof Error ? err.message : String(err)}`,
       };
     }
     if (!raw) {
-      return { verdict: 'accept', reason: 'reviewer adapter returned no message' };
+      return { verdict: 'retry', reason: 'reviewer adapter returned no message' };
     }
 
     const json = extractJsonObject(raw);
     if (!json) {
-      return { verdict: 'accept', reason: 'reviewer output had no JSON object' };
+      return { verdict: 'retry', reason: 'reviewer output had no JSON object' };
     }
     let parsed: unknown;
     try {
       parsed = JSON.parse(json);
     } catch (err) {
       return {
-        verdict: 'accept',
+        verdict: 'retry',
         reason: `reviewer JSON parse failed: ${err instanceof Error ? err.message : String(err)}`,
       };
     }
     if (typeof parsed !== 'object' || parsed === null) {
-      return { verdict: 'accept', reason: 'reviewer output was not a JSON object' };
+      return { verdict: 'retry', reason: 'reviewer output was not a JSON object' };
     }
     const obj = parsed as Record<string, unknown>;
     const verdict = obj['verdict'];
     const reason = typeof obj['reason'] === 'string' ? (obj['reason'] as string) : '';
     if (typeof verdict !== 'string' || !REVIEWER_VERDICTS.includes(verdict as ReviewerVerdict)) {
       return {
-        verdict: 'accept',
+        verdict: 'retry',
         reason: `reviewer returned unrecognised verdict '${String(verdict)}'`,
       };
     }
