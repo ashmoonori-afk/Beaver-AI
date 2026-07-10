@@ -1,6 +1,5 @@
 // Per-call USD conversion against the rate_table.
-// Pure persistence read — no business decisions about budgets here
-// (those live in the adapter / runtime / orchestrator).
+// Pure persistence read with no execution-policy decisions.
 
 import { getCurrentRate } from '../workspace/dao/rate_table.js';
 import type { Db } from '../workspace/db.js';

@@ -12,7 +12,6 @@ export const AgentRowSchema = z.object({
   worktree_path: z.string(),
   branch: z.string(),
   status: z.string(),
-  budget_usd: z.number(),
   spent_usd: z.number(),
 });
 export type AgentRow = z.infer<typeof AgentRowSchema>;
@@ -24,22 +23,13 @@ export interface InsertAgentInput {
   worktree_path: string;
   branch: string;
   status: string;
-  budget_usd: number;
 }
 
 export function insertAgent(db: Db, input: InsertAgentInput): AgentRow {
   db.prepare(
-    `INSERT INTO agents (id, task_id, provider, worktree_path, branch, status, budget_usd)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
-  ).run(
-    input.id,
-    input.task_id,
-    input.provider,
-    input.worktree_path,
-    input.branch,
-    input.status,
-    input.budget_usd,
-  );
+    `INSERT INTO agents (id, task_id, provider, worktree_path, branch, status)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+  ).run(input.id, input.task_id, input.provider, input.worktree_path, input.branch, input.status);
   const row = getAgent(db, input.id);
   if (!row) throw new Error(`insertAgent: row missing after insert (id=${input.id})`);
   return row;

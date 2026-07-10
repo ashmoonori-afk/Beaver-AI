@@ -19,7 +19,6 @@ const baseInput: InsertRunInput = {
   goal: 'goal',
   status: 'RUNNING',
   started_at: '2026-04-27T00:00:00Z',
-  budget_usd: 20,
 };
 
 beforeEach(() => {

@@ -10,7 +10,6 @@ describe('@beaver-ai/core barrel', () => {
   it('exposes provider types and schemas', () => {
     expect(core.UsageSchema).toBeDefined();
     expect(core.CostEstimateSchema).toBeDefined();
-    expect(core.AgentBudgetSchema).toBeDefined();
     expect(core.ArtifactRefSchema).toBeDefined();
     expect(core.RunResultSchema).toBeDefined();
     expect(core.CapabilitySchema).toBeDefined();
@@ -31,24 +30,23 @@ describe('@beaver-ai/core barrel', () => {
 
   it('exposes model profiles, deterministic routing, and prompt composition', () => {
     expect(core.ModelProfileSchema).toBeDefined();
+    expect(core.ModelQualityTierSchema).toBeDefined();
     expect(core.ModelRouteSelectorSchema).toBeDefined();
     expect(typeof core.matchModelFamily).toBe('function');
     expect(core.ModelRegistry).toBeDefined();
     expect(core.ModelRouter).toBeDefined();
     expect(typeof core.createDefaultModelRouter).toBe('function');
     expect(typeof core.prepareTaskInvocation).toBe('function');
+    expect(typeof core.makeLlmModelRecommender).toBe('function');
+    expect(typeof core.validateModelRouteRecommendation).toBe('function');
     expect(core.PromptPresetRegistry).toBeDefined();
     expect(typeof core.composeModelPrompt).toBe('function');
   });
 
-  it('exposes budget schema and defaults', () => {
-    expect(core.BudgetConfigSchema).toBeDefined();
-    expect(core.BUDGET_DEFAULTS).toEqual({
-      perAgentUsd: 1.0,
-      perTaskUsd: 3.0,
-      perRunUsd: 20.0,
-      warnThresholdPct: 70,
-    });
+  it('exposes cost accounting without execution limits', () => {
+    expect(core.CostLedger).toBeDefined();
+    expect(core.MeteredProviderAdapter).toBeDefined();
+    expect(core.COST_EVENT_TYPES).toEqual(['cost.usage.recorded', 'cost.accounting.failed']);
   });
 
   it('exposes agent-ops schema and defaults', () => {
@@ -77,6 +75,11 @@ describe('@beaver-ai/core barrel', () => {
     const c = core as Record<string, unknown>;
     expect(c.updateEvent).toBeUndefined();
     expect(c.deleteEvent).toBeUndefined();
+  });
+
+  it('does not expose a raw checkpoint status mutator that can reopen decisions', () => {
+    const c = core as Record<string, unknown>;
+    expect(c.updateCheckpointStatus).toBeUndefined();
   });
 
   it('exposes both adapters, hook + shim install, and the audit', () => {

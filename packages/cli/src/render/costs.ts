@@ -11,9 +11,7 @@ export interface CostGroup {
 
 export interface CostSummary {
   runId: string;
-  budgetUsd: number;
   spentUsd: number;
-  remainingUsd: number;
   groups: CostGroup[];
 }
 
@@ -38,9 +36,7 @@ export function summarizeCosts(run: RunRow, rows: CostRow[]): CostSummary {
   const spentUsd = rows.reduce((sum, row) => sum + row.usd, 0);
   return {
     runId: run.id,
-    budgetUsd: run.budget_usd,
     spentUsd,
-    remainingUsd: Math.max(0, run.budget_usd - spentUsd),
     groups: [...groups.values()].sort((a, b) =>
       `${a.provider}/${a.model}`.localeCompare(`${b.provider}/${b.model}`),
     ),
@@ -62,8 +58,6 @@ export function renderCostSummary(summary: CostSummary, json = false): string {
       );
     }
   }
-  lines.push(
-    `  total $${summary.spentUsd.toFixed(4)} / budget $${summary.budgetUsd.toFixed(2)} / remaining $${summary.remainingUsd.toFixed(4)}`,
-  );
+  lines.push(`  total $${summary.spentUsd.toFixed(4)}`);
   return lines.join('\n');
 }

@@ -6,7 +6,7 @@
 //    checkpoints. Returns { hint?, sourcePages }. No `hint` key when no
 //    relevant prior context exists (caller suppresses the hint line).
 //
-// 2. askWiki({ wikiRoot, question, adapter, budgetUsd? })
+// 2. askWiki({ wikiRoot, question, adapter })
 //    Free-form natural-language Q&A. The user (or any caller) supplies a
 //    plain question; the keeper reads relevant pages and returns a grounded
 //    answer plus the source pages it cited.
@@ -32,7 +32,6 @@ const PROMPTS_DIR = (() => {
   if (fs.existsSync(dev)) return dev;
   return path.join(HERE, 'wiki-prompts');
 })();
-const DEFAULT_BUDGET_USD = 0.05;
 const MAX_PAGES_INCLUDED = 6;
 const MAX_PAGE_CHARS = 4_000;
 
@@ -46,7 +45,6 @@ export interface QueryWikiInput {
   /** Free-form context object; serialized to the prompt as JSON. */
   context: Record<string, unknown>;
   adapter: ProviderAdapter;
-  budgetUsd?: number;
 }
 
 export interface QueryWikiResult {
@@ -59,7 +57,6 @@ export interface AskWikiInput {
   /** Natural-language question, e.g. "what did we decide last about auth?". */
   question: string;
   adapter: ProviderAdapter;
-  budgetUsd?: number;
 }
 
 export interface AskWikiResult {
@@ -79,7 +76,7 @@ export async function queryWiki(input: QueryWikiInput): Promise<QueryWikiResult>
     context: JSON.stringify(input.context, null, 2),
     pages: renderPages(pages),
   });
-  const parsed = await callAndParse(input.adapter, prompt, HintSchema, input.budgetUsd);
+  const parsed = await callAndParse(input.adapter, prompt, HintSchema);
   if (!parsed.ok || parsed.value.hint === null) {
     return { sourcePages: pages.map((p) => p.relativePath) };
   }
@@ -95,7 +92,7 @@ export async function askWiki(input: AskWikiInput): Promise<AskWikiResult> {
     question: input.question,
     pages: renderPages(pages),
   });
-  const parsed = await callAndParse(input.adapter, prompt, AskSchema, input.budgetUsd);
+  const parsed = await callAndParse(input.adapter, prompt, AskSchema);
   if (!parsed.ok) {
     return { answer: NO_INFO_ANSWER, sourcePages: pages.map((p) => p.relativePath) };
   }
@@ -164,7 +161,6 @@ async function callAndParse<T>(
   adapter: ProviderAdapter,
   prompt: string,
   schema: z.ZodType<T>,
-  budgetUsd?: number,
 ): Promise<ParsedOk<T> | ParsedErr> {
   const workdir = fs.mkdtempSync(path.join(os.tmpdir(), 'beaver-wiki-q-'));
   let raw;
@@ -172,13 +168,10 @@ async function callAndParse<T>(
     raw = await adapter.run({
       prompt,
       workdir,
-      budget: { usd: budgetUsd ?? DEFAULT_BUDGET_USD, warnThresholdPct: 70 },
     });
   } catch (e) {
     return { ok: false, error: `adapter.run threw: ${(e as Error).message}` };
   }
-  if (raw.status === 'budget_exceeded') return { ok: false, error: 'budget_exceeded' };
-
   const lastJson = pickLastJsonLine(raw.finalAssistantMessage ?? raw.summary);
   if (!lastJson) return { ok: false, error: 'no JSON object on final line' };
   let parsed: unknown;

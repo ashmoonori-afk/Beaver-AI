@@ -2,12 +2,12 @@
 // ProviderAdapter contract by spawning the `claude` CLI.
 //
 // Wiring: spawn.ts (process) + parse.ts (translation) + kill.ts (signals)
-// + budget/cost.ts (USD). This file is the only place that knows about all
+// + cost accounting (USD). This file is the only place that knows about all
 // four; the underlying modules stay independently testable.
 
 import { writeFileSync } from 'node:fs';
 
-import { computeCost } from '../../budget/cost.js';
+import { computeCost } from '../../cost/cost.js';
 import type { AgentEvent } from '../../types/event.js';
 import type {
   Capabilities,
@@ -40,6 +40,31 @@ export interface ClaudeCodeAdapterOptions {
   providerForRate?: string;
 }
 
+export function claudePrintArgs(extraArgs: readonly string[] = [], readOnly = false): string[] {
+  if (
+    readOnly &&
+    extraArgs.some((arg) =>
+      [
+        '--permission-mode',
+        '--dangerously-skip-permissions',
+        '--allow-dangerously-skip-permissions',
+      ].includes(arg),
+    )
+  ) {
+    throw new Error('Claude read-only sessions cannot override permission mode');
+  }
+  return [
+    '--print',
+    '--output-format',
+    'stream-json',
+    '--verbose',
+    ...extraArgs,
+    '--permission-mode',
+    readOnly ? 'plan' : 'acceptEdits',
+    ...(readOnly ? ['--tools', ''] : []),
+  ];
+}
+
 export class ClaudeCodeAdapter implements ProviderAdapter {
   readonly name = 'claude-code';
   readonly capabilities: Capabilities = ['file-edit', 'web', 'sandbox', 'streaming'];
@@ -68,20 +93,9 @@ export class ClaudeCodeAdapter implements ProviderAdapter {
     const args =
       this.opts.defaultArgs !== undefined
         ? [...this.opts.defaultArgs]
-        : [
-            '--print',
-            '--output-format',
-            'stream-json',
-            '--verbose',
-            '--permission-mode',
-            'acceptEdits',
-            ...extraEnvArgs,
-          ];
+        : claudePrintArgs(opts.readOnly === true ? [] : extraEnvArgs, opts.readOnly === true);
     if (this.opts.defaultArgs === undefined && opts.model !== undefined) {
       args.push('--model', opts.model);
-    }
-    if (this.opts.defaultArgs === undefined && opts.budget !== undefined) {
-      args.push('--max-budget-usd', String(opts.budget.usd));
     }
     if (this.opts.defaultArgs === undefined && opts.systemPrompt !== undefined) {
       args.push('--append-system-prompt', opts.systemPrompt);
@@ -99,7 +113,6 @@ export class ClaudeCodeAdapter implements ProviderAdapter {
     let finalText: string | undefined;
     let totalUsage: Usage = { ...ZERO_USAGE };
     let timedOut = false;
-    let budgetExceeded = false;
 
     // Production path passes the prompt as a CLI arg above; only feed stdin
     // when the test fixture explicitly relies on it (mock-cli ignores stdin
@@ -167,20 +180,11 @@ export class ClaudeCodeAdapter implements ProviderAdapter {
                     : {}),
                   model,
                 };
-            if (opts.budget) {
-              const c = this.cost(totalUsage);
-              if (c.usd >= opts.budget.usd) {
-                budgetExceeded = true;
-                await killGracefully(spawned.child);
-                break;
-              }
-            }
           } else if (stream.type === 'message_delta') {
             if (stream.final) finalText = stream.text;
             else textChunks.push(stream.text);
           }
         }
-        if (budgetExceeded) break;
       }
     } finally {
       if (timeoutId) clearTimeout(timeoutId);
@@ -189,15 +193,13 @@ export class ClaudeCodeAdapter implements ProviderAdapter {
 
     const exitCode = await spawned.exit;
 
-    const status: RunStatus = budgetExceeded
-      ? 'budget_exceeded'
-      : timedOut
-        ? 'timeout'
-        : opts.signal?.aborted
-          ? 'aborted'
-          : exitCode === 0
-            ? 'ok'
-            : 'failed';
+    const status: RunStatus = timedOut
+      ? 'timeout'
+      : opts.signal?.aborted
+        ? 'aborted'
+        : exitCode === 0
+          ? 'ok'
+          : 'failed';
 
     writeFileSync(
       transcriptPath,

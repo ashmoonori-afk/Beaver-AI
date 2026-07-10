@@ -9,7 +9,6 @@
 // - Failures (validation, adapter, EACCES) never throw out of `ingest()`;
 //   they are returned in the result so the orchestrator can log a
 //   `wiki.ingest.failed` event without affecting run outcome.
-// - Budget defaults to $0.10 (separate from run budget).
 // - log.md is appended only after the required pages succeed; its line is
 //   the marker that an ingest completed.
 
@@ -38,7 +37,6 @@ const PROMPTS_DIR = (() => {
   if (fs.existsSync(dev)) return dev;
   return path.join(HERE, 'wiki-prompts');
 })();
-const DEFAULT_BUDGET_USD = 0.1;
 const EVENTS_EXCERPT_LIMIT = 40;
 
 const EditSchema = z.object({
@@ -54,7 +52,7 @@ const IngestEditsSchema = z.object({
   edits: z.array(EditSchema).min(1),
 });
 
-export type IngestStatus = 'ok' | 'budget_exceeded' | 'validation_failed' | 'adapter_failed';
+export type IngestStatus = 'ok' | 'validation_failed' | 'adapter_failed';
 
 export interface IngestResult {
   status: IngestStatus;
@@ -72,7 +70,6 @@ export interface IngestInput {
   adapter: ProviderAdapter;
   /** Project slug for the projects/<slug>.md page. Falls back to project_id. */
   projectSlug?: string;
-  budgetUsd?: number;
 }
 
 export async function ingest(input: IngestInput): Promise<IngestResult> {
@@ -124,7 +121,6 @@ export async function ingest(input: IngestInput): Promise<IngestResult> {
     raw = await input.adapter.run({
       prompt,
       workdir,
-      budget: { usd: input.budgetUsd ?? DEFAULT_BUDGET_USD, warnThresholdPct: 70 },
     });
   } catch (e) {
     return {
@@ -132,15 +128,6 @@ export async function ingest(input: IngestInput): Promise<IngestResult> {
       appliedFiles: [],
       rolledBackFiles: [],
       error: `adapter.run threw: ${(e as Error).message}`,
-    };
-  }
-
-  if (raw.status === 'budget_exceeded') {
-    return {
-      status: 'budget_exceeded',
-      appliedFiles: [],
-      rolledBackFiles: [],
-      error: `wiki ingest exceeded budget $${(input.budgetUsd ?? DEFAULT_BUDGET_USD).toFixed(2)}`,
     };
   }
 

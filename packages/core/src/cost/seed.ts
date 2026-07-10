@@ -73,6 +73,6 @@ function defaultRatesDir(): string {
   // Production (bundled): rates/ sits next to bin.mjs.
   const bundled = path.join(here, 'rates');
   if (fs.existsSync(bundled)) return bundled;
-  // Dev (TS sources): packages/core/rates/, walking up from src/budget/.
+  // Dev (TS sources): packages/core/rates/, walking up from src/cost/.
   return path.resolve(here, '..', '..', 'rates');
 }

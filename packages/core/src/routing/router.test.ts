@@ -35,7 +35,7 @@ function makeRouter(): ModelRouter {
 }
 
 describe('ModelRouter', () => {
-  it('applies explicit > task > role > default precedence without merging selectors', () => {
+  it('applies explicit > recommendation > task > role > default precedence without merging selectors', () => {
     const router = makeRouter();
 
     expect(
@@ -45,6 +45,14 @@ describe('ModelRouter', () => {
         task: { providerHint: 'claude-code' },
       }),
     ).toMatchObject({ source: 'explicit', profileId: 'codex/max', model: 'codex-max' });
+
+    expect(
+      router.resolve({
+        role: 'coder',
+        recommendation: { profileId: 'claude/standard' },
+        task: { providerHint: 'codex', modelHint: 'codex-max' },
+      }),
+    ).toMatchObject({ source: 'recommendation', profileId: 'claude/standard' });
 
     expect(router.resolve({ role: 'coder', task: { providerHint: 'claude-code' } })).toMatchObject({
       source: 'task',
@@ -95,5 +103,15 @@ describe('ModelRouter', () => {
     expect(router.resolve({ role: 'coder' }).provider).toBe('codex');
     expect(router.resolve({ role: 'planner' }).provider).toBe('claude-code');
     expect(router.resolve({ role: 'reviewer' }).provider).toBe('claude-code');
+  });
+
+  it('selects the frontier-preferred bootstrap orchestrator', () => {
+    const route = createDefaultModelRouter().resolveOrchestrator();
+    expect(route).toMatchObject({
+      source: 'orchestrator',
+      profileId: 'claude-code/best',
+      provider: 'claude-code',
+      model: 'best',
+    });
   });
 });

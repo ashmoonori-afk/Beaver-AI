@@ -38,7 +38,6 @@ beforeEach(() => {
     goal: 'g',
     status: 'RUNNING',
     started_at: '2026-04-27',
-    budget_usd: 5,
   });
   insertRate(db, {
     provider: 'claude-code',

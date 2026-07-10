@@ -19,8 +19,8 @@ beforeEach(() => {
   db.exec(`
     INSERT INTO projects (id, name, root_path, created_at)
       VALUES ('p1', 'p', '/', '2026-04-27');
-    INSERT INTO runs (id, project_id, goal, status, started_at, budget_usd)
-      VALUES ('r1', 'p1', 'g', 'RUNNING', '2026-04-27', 20);
+    INSERT INTO runs (id, project_id, goal, status, started_at)
+      VALUES ('r1', 'p1', 'g', 'RUNNING', '2026-04-27');
   `);
 });
 

@@ -6,7 +6,7 @@
 // either a "ready" result (planner is confident — auto-advance) or an
 // unready one with clarifying questions / unfinished PRD that the user
 // reviews via a `goal-refinement` checkpoint. Section-targeted comments
-// (`comment:[prd:goals] add latency budget`) are parsed and threaded
+// (`comment:[prd:goals] add a latency target`) are parsed and threaded
 // back into the next refiner call so the planner can patch the right
 // block instead of regenerating from scratch.
 //

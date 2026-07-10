@@ -42,15 +42,15 @@ export function getCheckpoint(db: Db, id: string): CheckpointRow | null {
   return CheckpointRowSchema.parse(row);
 }
 
-export function updateCheckpointStatus(db: Db, id: string, status: string): void {
-  db.prepare('UPDATE checkpoints SET status = ? WHERE id = ?').run(status, id);
-}
-
 export function answerCheckpoint(db: Db, id: string, response: string): void {
-  db.prepare("UPDATE checkpoints SET response = ?, status = 'answered' WHERE id = ?").run(
-    response,
-    id,
-  );
+  const result = db
+    .prepare(
+      "UPDATE checkpoints SET response = ?, status = 'answered' WHERE id = ? AND status = 'pending'",
+    )
+    .run(response, id);
+  if (result.changes !== 1) {
+    throw new Error(`answerCheckpoint: checkpoint is missing or already decided (id=${id})`);
+  }
 }
 
 export function listPendingCheckpoints(db: Db, runId: string): CheckpointRow[] {

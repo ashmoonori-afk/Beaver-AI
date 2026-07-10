@@ -23,8 +23,18 @@ function profileProviderModelKey(provider: ModelProviderId, model: string): stri
   return `${provider}/${normalizeModelSignal(model)}`;
 }
 
+function canOrchestrate(profile: ResolvedModelProfile): boolean {
+  return (
+    profile.orchestratorEligible &&
+    (profile.allowedRoles === undefined || profile.allowedRoles.includes('planner'))
+  );
+}
+
 function freezeProfile(profile: ModelProfile): ResolvedModelProfile {
   const aliases = Object.freeze([...profile.aliases]);
+  const strengths = Object.freeze([...profile.strengths]);
+  const allowedRoles =
+    profile.allowedRoles === undefined ? undefined : Object.freeze([...profile.allowedRoles]);
   const family =
     profile.family ?? matchModelFamily(profile.model, profile.displayName, ...profile.aliases);
 
@@ -37,6 +47,13 @@ function freezeProfile(profile: ModelProfile): ResolvedModelProfile {
     ...(profile.promptPreset !== undefined ? { promptPreset: profile.promptPreset } : {}),
     aliases,
     defaultForProvider: profile.defaultForProvider,
+    qualityTier: profile.qualityTier,
+    movingAlias: profile.movingAlias,
+    enabled: profile.enabled,
+    ...(allowedRoles !== undefined ? { allowedRoles } : {}),
+    orchestratorEligible: profile.orchestratorEligible,
+    orchestratorPriority: profile.orchestratorPriority,
+    strengths,
   });
 }
 
@@ -112,6 +129,73 @@ export class ModelRegistry {
 
   list(): readonly ResolvedModelProfile[] {
     return this.profiles;
+  }
+
+  /** Return every profile allowed by a run-level selector constraint. */
+  listCandidates(selector?: ModelRouteSelector): readonly ResolvedModelProfile[] {
+    const enabledProfiles = this.profiles.filter((profile) => profile.enabled);
+    if (selector === undefined) return Object.freeze(enabledProfiles);
+    const parsed = ModelRouteSelectorSchema.parse(selector);
+    if ('profileId' in parsed) {
+      const profile = this.resolve(parsed);
+      if (!profile.enabled)
+        throw new ModelRegistryError(`model profile '${profile.id}' is disabled`);
+      return Object.freeze([profile]);
+    }
+    if ('provider' in parsed) {
+      if (parsed.model !== undefined) {
+        const profile = this.resolve(parsed);
+        if (!profile.enabled) {
+          throw new ModelRegistryError(`model profile '${profile.id}' is disabled`);
+        }
+        return Object.freeze([profile]);
+      }
+      return Object.freeze(
+        enabledProfiles.filter((profile) => profile.provider === parsed.provider),
+      );
+    }
+    const profile = this.resolve(parsed);
+    if (!profile.enabled) throw new ModelRegistryError(`model profile '${profile.id}' is disabled`);
+    return Object.freeze([profile]);
+  }
+
+  /**
+   * Select the bootstrap model used for planning and route recommendation.
+   * Frontier metadata is preferred. An exact user constraint wins only when
+   * that profile is explicitly eligible for control-plane orchestration.
+   */
+  recommendOrchestrator(selector?: ModelRouteSelector): ResolvedModelProfile {
+    const candidates = this.listCandidates(selector);
+    if (candidates.length === 0) {
+      throw new ModelRegistryError('no model profiles satisfy the orchestrator constraint');
+    }
+    if (candidates.length === 1) {
+      const profile = candidates[0]!;
+      if (!canOrchestrate(profile)) {
+        throw new ModelRegistryError(
+          `model profile '${profile.id}' is not eligible for orchestration`,
+        );
+      }
+      return profile;
+    }
+
+    const ranked = candidates
+      .filter((profile) => canOrchestrate(profile) && profile.qualityTier === 'frontier')
+      .sort(
+        (left, right) =>
+          right.orchestratorPriority - left.orchestratorPriority || left.id.localeCompare(right.id),
+      );
+    if (ranked.length > 0) return ranked[0]!;
+
+    const eligible = candidates
+      .filter(canOrchestrate)
+      .sort(
+        (left, right) =>
+          right.orchestratorPriority - left.orchestratorPriority || left.id.localeCompare(right.id),
+      );
+    if (eligible.length > 0) return eligible[0]!;
+
+    throw new ModelRegistryError('no orchestrator-eligible model profiles satisfy the constraint');
   }
 
   get(profileIdOrAlias: string): ResolvedModelProfile | undefined {

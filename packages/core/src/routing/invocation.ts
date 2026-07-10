@@ -11,6 +11,8 @@ export interface PrepareTaskInvocationInput {
   commonCore: string;
   /** Run-level or invocation-level route override. */
   explicitRoute?: ModelRouteSelector;
+  /** User-approved role route recommended by the LLM advisor. */
+  recommendedRoute?: ModelRouteSelector;
   rolePrompts?: Partial<Record<TaskRole, string>>;
   presetRegistry?: PromptPresetRegistry;
   explicitPresetId?: string;
@@ -33,6 +35,7 @@ export function prepareTaskInvocation(input: PrepareTaskInvocationInput): Prepar
   const route = input.router.resolve({
     role: input.task.role,
     ...(input.explicitRoute !== undefined ? { explicit: input.explicitRoute } : {}),
+    ...(input.recommendedRoute !== undefined ? { recommendation: input.recommendedRoute } : {}),
     task: input.task,
   });
   const resolvedPrompt: ResolvedModelPrompt = resolveAndComposeModelPrompt({

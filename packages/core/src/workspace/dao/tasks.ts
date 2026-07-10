@@ -12,7 +12,6 @@ export const TaskRowSchema = z.object({
   role: z.string(),
   status: z.string(),
   depends_on_json: z.string(),
-  budget_usd: z.number().nullable(),
   spent_usd: z.number(),
 });
 export type TaskRow = z.infer<typeof TaskRowSchema>;
@@ -24,13 +23,12 @@ export interface InsertTaskInput {
   role: string;
   status: string;
   depends_on_json?: string;
-  budget_usd?: number | null;
 }
 
 export function insertTask(db: Db, input: InsertTaskInput): TaskRow {
   db.prepare(
-    `INSERT INTO tasks (id, run_id, parent_id, role, status, depends_on_json, budget_usd)
-     VALUES (?, ?, ?, ?, ?, COALESCE(?, '[]'), ?)`,
+    `INSERT INTO tasks (id, run_id, parent_id, role, status, depends_on_json)
+     VALUES (?, ?, ?, ?, ?, COALESCE(?, '[]'))`,
   ).run(
     input.id,
     input.run_id,
@@ -38,7 +36,6 @@ export function insertTask(db: Db, input: InsertTaskInput): TaskRow {
     input.role,
     input.status,
     input.depends_on_json ?? null,
-    input.budget_usd ?? null,
   );
   const row = getTask(db, input.id);
   if (!row) throw new Error(`insertTask: row missing after insert (id=${input.id})`);

@@ -34,7 +34,7 @@ describe('normalizeCheckpointResponse', () => {
   });
 
   it('leaves ordinary responses intact after trimming', () => {
-    expect(normalizeCheckpointResponse('budget-exceeded', ' stop ')).toBe('stop');
+    expect(normalizeCheckpointResponse('model-route-approval', ' approve ')).toBe('approve');
   });
 });
 
@@ -57,7 +57,6 @@ describe('runCheckpointLoop', () => {
       goal: 'test',
       status: 'RUNNING',
       started_at: new Date().toISOString(),
-      budget_usd: 20,
     });
     insertCheckpoint(db, {
       id: 'cp-test',

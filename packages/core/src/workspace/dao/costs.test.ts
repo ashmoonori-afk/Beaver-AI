@@ -20,13 +20,13 @@ beforeEach(() => {
   db.exec(`
     INSERT INTO projects (id, name, root_path, created_at)
       VALUES ('p1', 'p', '/', '2026-04-27');
-    INSERT INTO runs (id, project_id, goal, status, started_at, budget_usd)
-      VALUES ('r1', 'p1', 'g', 'RUNNING', '2026-04-27', 20);
+    INSERT INTO runs (id, project_id, goal, status, started_at)
+      VALUES ('r1', 'p1', 'g', 'RUNNING', '2026-04-27');
     INSERT INTO tasks (id, run_id, role, status)
       VALUES ('t1', 'r1', 'coder', 'ready');
-    INSERT INTO agents (id, task_id, provider, worktree_path, branch, status, budget_usd)
-      VALUES ('a1', 't1', 'codex', '/wt1', 'beaver/r1/a1', 'running', 1.0),
-             ('a2', 't1', 'codex', '/wt2', 'beaver/r1/a2', 'running', 1.0);
+    INSERT INTO agents (id, task_id, provider, worktree_path, branch, status)
+      VALUES ('a1', 't1', 'codex', '/wt1', 'beaver/r1/a1', 'running'),
+             ('a2', 't1', 'codex', '/wt2', 'beaver/r1/a2', 'running');
   `);
 });
 

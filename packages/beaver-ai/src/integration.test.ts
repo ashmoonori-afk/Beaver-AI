@@ -25,6 +25,7 @@ import {
   insertRate,
   openDb,
   runMigrations,
+  type ModelRecommender,
 } from '@beaver-ai/core';
 
 import { Beaver } from './api.js';
@@ -32,6 +33,24 @@ import { Beaver } from './api.js';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const MOCK_CLI = path.join(HERE, '..', '..', 'core', 'src', 'providers', '_test', 'mock-cli.js');
 const FX_DIR = path.join(HERE, '..', '..', 'core', 'src', 'providers', '_test', 'fixtures');
+
+const testModelRecommender: ModelRecommender = async ({ candidates, bootstrapAdvisor }) => ({
+  version: 1,
+  orchestrator: {
+    profileId: bootstrapAdvisor.id,
+    reason: 'fixture bootstrap route',
+    confidence: 1,
+  },
+  roles: (['planner', 'coder', 'reviewer', 'tester', 'integrator', 'summarizer'] as const).map(
+    (role) => ({
+      role,
+      profileId: candidates[0]!.id,
+      reason: `fixture route for ${role}`,
+      confidence: 1,
+    }),
+  ),
+  notes: [],
+});
 
 function which(cli: string): boolean {
   try {
@@ -78,7 +97,13 @@ describe('Phase 6 final integration loop', () => {
         db,
         providerForRate: 'claude-code',
       });
-      const beaver = new Beaver({ rootPath: tmp, dbPath, claudeAdapter: adapter });
+      const beaver = new Beaver({
+        rootPath: tmp,
+        dbPath,
+        claudeAdapter: adapter,
+        modelRecommender: testModelRecommender,
+        autoApproveModelRoutes: true,
+      });
       const r = await beaver.run({ goal: 'final integration smoke' });
       expect(r.finalState).toBe('COMPLETED');
     } finally {

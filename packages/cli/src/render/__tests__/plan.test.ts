@@ -41,16 +41,14 @@ const buildPlan = (overrides: Partial<Plan> = {}): Plan =>
 describe('renderPlan', () => {
   it('renders header + per-task lines + totals', () => {
     const plan = buildPlan();
-    const out = stripAnsi(
-      renderPlan(plan, { estUsd: { scaffold: 0.4, 'ui-list': 0.8 }, perRunCapUsd: 20 }),
-    );
+    const out = stripAnsi(renderPlan(plan, { estUsd: { scaffold: 0.4, 'ui-list': 0.8 } }));
     expect(out).toContain('plan v2 (parent: v1) — modified by planner: "skip auth per user"');
     expect(out).toContain('scaffold');
     expect(out).toContain('[coder]');
     expect(out).toContain('set up TS + Vite skeleton');
     expect(out).toContain('→ no deps · est. $0.40');
     expect(out).toContain('→ deps: scaffold · est. $0.80');
-    expect(out).toContain('total est. $1.20  (per-run cap $20.00)');
+    expect(out).toContain('total est. $1.20');
   });
 
   it('handles a 0-task plan without crashing', () => {

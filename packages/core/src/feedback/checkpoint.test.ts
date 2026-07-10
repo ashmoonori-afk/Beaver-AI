@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { closeDb, openDb, type Db } from '../workspace/db.js';
+import { getCheckpoint } from '../workspace/dao/checkpoints.js';
 import { runMigrations } from '../workspace/migrate.js';
 
 import { answer, pendingFor, post, waitForAnswer } from './checkpoint.js';
@@ -13,8 +14,8 @@ beforeEach(() => {
   db.exec(`
     INSERT INTO projects (id, name, root_path, created_at)
       VALUES ('p1', 'p', '/', '2026-04-27');
-    INSERT INTO runs (id, project_id, goal, status, started_at, budget_usd)
-      VALUES ('r1', 'p1', 'g', 'RUNNING', '2026-04-27', 20);
+    INSERT INTO runs (id, project_id, goal, status, started_at)
+      VALUES ('r1', 'p1', 'g', 'RUNNING', '2026-04-27');
   `);
 });
 
@@ -41,10 +42,11 @@ describe('checkpoint primitive', () => {
     expect(() => answer(db, id, 'maybe')).toThrow();
   });
 
-  it('answer rejects malformed budget-exceeded response', () => {
-    const { id } = post(db, { kind: 'budget-exceeded', runId: 'r1', prompt: 'q' });
-    expect(() => answer(db, id, 'continue-twice')).toThrow();
-    answer(db, id, 'continue-once');
+  it('model-route-approval requires an explicit approval-style response', () => {
+    const { id } = post(db, { kind: 'model-route-approval', runId: 'r1', prompt: 'q' });
+    expect(() => answer(db, id, 'continue')).toThrow();
+    expect(() => answer(db, id, 'comment:')).toThrow();
+    answer(db, id, 'approve');
     expect(pendingFor(db, 'r1')).toEqual([]);
   });
 
@@ -52,6 +54,13 @@ describe('checkpoint primitive', () => {
     const { id } = post(db, { kind: 'plan-approval', runId: 'r1', prompt: 'q' });
     answer(db, id, 'comment:skip auth');
     expect(pendingFor(db, 'r1')).toEqual([]);
+  });
+
+  it('does not allow an answered checkpoint to be rewritten', () => {
+    const { id } = post(db, { kind: 'model-route-approval', runId: 'r1', prompt: 'q' });
+    answer(db, id, 'approve');
+    expect(() => answer(db, id, 'reject')).toThrow(/already decided/);
+    expect(getCheckpoint(db, id)?.response).toBe('approve');
   });
 
   it('goal-refinement (Phase 7) accepts approve / reject / comment:<text>', () => {

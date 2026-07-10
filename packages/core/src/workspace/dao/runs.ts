@@ -1,5 +1,5 @@
 // DAO for the `runs` table. Owns row shape (zod), insert/get/list/status-update.
-// No business logic: status transitions, budget checks, etc. live elsewhere.
+// No business logic: status transitions and cost accounting live elsewhere.
 // SQL strings are inlined per repo convention.
 
 import { z } from 'zod';
@@ -13,7 +13,6 @@ export const RunRowSchema = z.object({
   status: z.string(),
   started_at: z.string(),
   ended_at: z.string().nullable(),
-  budget_usd: z.number(),
   spent_usd: z.number(),
 });
 export type RunRow = z.infer<typeof RunRowSchema>;
@@ -24,14 +23,13 @@ export interface InsertRunInput {
   goal: string;
   status: string;
   started_at: string;
-  budget_usd: number;
 }
 
 export function insertRun(db: Db, input: InsertRunInput): RunRow {
   db.prepare(
-    `INSERT INTO runs (id, project_id, goal, status, started_at, budget_usd)
-     VALUES (?, ?, ?, ?, ?, ?)`,
-  ).run(input.id, input.project_id, input.goal, input.status, input.started_at, input.budget_usd);
+    `INSERT INTO runs (id, project_id, goal, status, started_at)
+     VALUES (?, ?, ?, ?, ?)`,
+  ).run(input.id, input.project_id, input.goal, input.status, input.started_at);
   const row = getRun(db, input.id);
   if (!row) throw new Error(`insertRun: row missing after insert (id=${input.id})`);
   return row;

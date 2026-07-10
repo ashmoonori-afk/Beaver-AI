@@ -6,7 +6,6 @@
 
 import { z } from 'zod';
 
-import type { AgentBudget } from './budget.js';
 import { ArtifactRefSchema } from './artifact.js';
 import type { AgentEvent } from './event.js';
 import type { ToolSpec } from './tool.js';
@@ -21,7 +20,7 @@ export const CapabilitiesSchema = z.array(CapabilitySchema);
 export type Capabilities = z.infer<typeof CapabilitiesSchema>;
 
 // RunStatus — provider-adapters.md RunResult.status.
-export const RUN_STATUSES = ['ok', 'failed', 'timeout', 'aborted', 'budget_exceeded'] as const;
+export const RUN_STATUSES = ['ok', 'failed', 'timeout', 'aborted'] as const;
 export const RunStatusSchema = z.enum(RUN_STATUSES);
 export type RunStatus = z.infer<typeof RunStatusSchema>;
 
@@ -34,7 +33,8 @@ export interface RunOptions {
   systemPrompt?: string;
   tools?: ToolSpec[];
   timeoutMs?: number;
-  budget?: AgentBudget;
+  /** Restrict native provider tools to non-mutating workspace access. */
+  readOnly?: boolean;
   onEvent?: (event: AgentEvent) => void;
   signal?: AbortSignal;
 }

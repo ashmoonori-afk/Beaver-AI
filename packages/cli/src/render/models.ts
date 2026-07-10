@@ -11,6 +11,10 @@ export interface ModelListRow {
   providerDefault: boolean;
   /** Fully resolved preset id after profile metadata and family matching. */
   promptPreset: string | null;
+  qualityTier: ResolvedModelProfile['qualityTier'];
+  movingAlias: boolean;
+  orchestratorEligible: boolean;
+  orchestratorPriority: number;
 }
 
 export function summarizeModelProfiles(
@@ -26,6 +30,10 @@ export function summarizeModelProfiles(
     default: profile.id === defaultProfileId,
     providerDefault: profile.defaultForProvider,
     promptPreset: promptPresets.resolve(profile)?.id ?? null,
+    qualityTier: profile.qualityTier,
+    movingAlias: profile.movingAlias,
+    orchestratorEligible: profile.orchestratorEligible,
+    orchestratorPriority: profile.orchestratorPriority,
   }));
 }
 
@@ -38,6 +46,14 @@ function defaultLabel(row: ModelListRow): string {
   if (row.default) return 'global';
   if (row.providerDefault) return 'provider';
   return '-';
+}
+
+function capabilityLabel(row: ModelListRow): string {
+  const alias = row.movingAlias ? ' · moving alias' : '';
+  const orchestrator = row.orchestratorEligible
+    ? ` · orchestrator:${row.orchestratorPriority}`
+    : '';
+  return `${row.qualityTier}${alias}${orchestrator}`;
 }
 
 export function renderModels(rows: readonly ModelListRow[], json = false): string {
@@ -64,15 +80,16 @@ export function renderModels(rows: readonly ModelListRow[], json = false): strin
       rows.map((row) => row.family),
       'family',
     ),
+    capability: width(rows.map(capabilityLabel), 'capability'),
   };
 
   const lines = [`models: ${rows.length} profiles`];
   lines.push(
-    `  ${'default'.padEnd(widths.default)}  ${'profile id'.padEnd(widths.id)}  ${'provider'.padEnd(widths.provider)}  ${'model'.padEnd(widths.model)}  ${'family'.padEnd(widths.family)}  prompt preset`,
+    `  ${'default'.padEnd(widths.default)}  ${'profile id'.padEnd(widths.id)}  ${'provider'.padEnd(widths.provider)}  ${'model'.padEnd(widths.model)}  ${'family'.padEnd(widths.family)}  ${'capability'.padEnd(widths.capability)}  prompt preset`,
   );
   for (const [index, row] of rows.entries()) {
     lines.push(
-      `  ${defaultLabels[index]!.padEnd(widths.default)}  ${row.id.padEnd(widths.id)}  ${row.provider.padEnd(widths.provider)}  ${row.model.padEnd(widths.model)}  ${row.family.padEnd(widths.family)}  ${row.promptPreset ?? '-'}`,
+      `  ${defaultLabels[index]!.padEnd(widths.default)}  ${row.id.padEnd(widths.id)}  ${row.provider.padEnd(widths.provider)}  ${row.model.padEnd(widths.model)}  ${row.family.padEnd(widths.family)}  ${capabilityLabel(row).padEnd(widths.capability)}  ${row.promptPreset ?? '-'}`,
     );
   }
   return lines.join('\n');

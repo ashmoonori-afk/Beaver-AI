@@ -1,7 +1,7 @@
 // DAO for the `costs` table. Append-only ledger of LLM spend per agent/run.
 // Owns row shape (zod), insert (returns the AUTOINCREMENT id), single-row get,
 // chronological list, and per-run / per-agent USD sums.
-// No business logic: no update path, no budget enforcement.
+// No business logic: no update path or execution policy.
 // SQL strings are inlined per repo convention.
 
 import { z } from 'zod';

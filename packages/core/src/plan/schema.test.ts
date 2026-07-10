@@ -13,7 +13,6 @@ function task(overrides: Partial<Task> & Pick<Task, 'id'>): Task {
     capabilitiesNeeded: overrides.capabilitiesNeeded ?? [],
     ...(overrides.providerHint !== undefined && { providerHint: overrides.providerHint }),
     ...(overrides.modelHint !== undefined && { modelHint: overrides.modelHint }),
-    ...(overrides.budgetUsd !== undefined && { budgetUsd: overrides.budgetUsd }),
   };
 }
 
@@ -52,11 +51,6 @@ describe('TaskSchema', () => {
 
   it('rejects a role not in the enum', () => {
     const r = TaskSchema.safeParse({ ...task({ id: 'x' }), role: 'janitor' });
-    expect(r.success).toBe(false);
-  });
-
-  it('rejects negative budgetUsd', () => {
-    const r = TaskSchema.safeParse(task({ id: 'x', budgetUsd: -1 }));
     expect(r.success).toBe(false);
   });
 

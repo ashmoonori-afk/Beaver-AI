@@ -122,4 +122,16 @@ describe('codexExecArgs', () => {
     expect(args).not.toContain('--skip-git-check');
     expect(args).toContain('--ephemeral');
   });
+
+  it('uses the read-only sandbox for an advisor session', () => {
+    const args = codexExecArgs([], true);
+    expect(args.slice(args.indexOf('--sandbox'), args.indexOf('--sandbox') + 2)).toEqual([
+      '--sandbox',
+      'read-only',
+    ]);
+    expect(args).not.toContain('workspace-write');
+    expect(() => codexExecArgs(['--dangerously-bypass-approvals-and-sandbox'], true)).toThrow(
+      /cannot override the sandbox/,
+    );
+  });
 });

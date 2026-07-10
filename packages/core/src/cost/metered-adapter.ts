@@ -8,16 +8,16 @@ import {
   type Usage,
 } from '../types/usage.js';
 
-import { BudgetManager, type BudgetEventListener, type BudgetReceipt } from './manager.js';
+import { CostLedger, type CostEventListener } from './manager.js';
 
-/** Provider decorator that makes every invocation budgeted and auditable. */
+/** Provider decorator that records every invocation in the cost ledger. */
 export class MeteredProviderAdapter implements ProviderAdapter {
   readonly name: string;
   readonly capabilities: Capabilities;
 
   constructor(
     private readonly delegate: ProviderAdapter,
-    private readonly budgets: BudgetManager,
+    private readonly ledger: CostLedger,
   ) {
     this.name = delegate.name;
     this.capabilities = delegate.capabilities;
@@ -28,8 +28,8 @@ export class MeteredProviderAdapter implements ProviderAdapter {
   }
 
   async run(opts: RunOptions): Promise<RunResult> {
-    const budgetListener: BudgetEventListener | undefined = opts.onEvent;
-    const prepared = this.budgets.prepareInvocation(opts.budget, budgetListener);
+    const costListener: CostEventListener | undefined = opts.onEvent;
+    this.ledger.verifyContext(costListener);
     let streamedUsage: Usage | null = null;
     let conflictingStreamModels = false;
 
@@ -50,34 +50,33 @@ export class MeteredProviderAdapter implements ProviderAdapter {
     try {
       result = await this.delegate.run({
         ...opts,
-        budget: prepared.budget,
         onEvent,
       });
     } catch (runError) {
       if (streamedUsage !== null) {
         if (conflictingStreamModels) {
-          throw this.budgets.accountingFailure(
+          throw this.ledger.accountingFailure(
             'provider failed after reporting usage for multiple models',
             runError,
-            budgetListener,
+            costListener,
           );
         }
-        const cost = this.estimate(streamedUsage, budgetListener);
-        this.budgets.recordUsage(this.name, streamedUsage, cost, budgetListener);
+        const cost = this.estimate(streamedUsage, costListener);
+        this.ledger.recordUsage(this.name, streamedUsage, cost, costListener);
       }
       throw runError;
     }
 
-    const usage = this.parseUsage(result.usage, budgetListener);
-    const cost = this.estimate(usage, budgetListener);
-    const receipt = this.budgets.recordUsage(this.name, usage, cost, budgetListener);
-    return normalizeBudgetStatus(result, receipt);
+    const usage = this.parseUsage(result.usage, costListener);
+    const cost = this.estimate(usage, costListener);
+    this.ledger.recordUsage(this.name, usage, cost, costListener);
+    return result;
   }
 
-  private parseUsage(usage: Usage, onEvent?: BudgetEventListener): Usage {
+  private parseUsage(usage: Usage, onEvent?: CostEventListener): Usage {
     const parsed = UsageSchema.safeParse(usage);
     if (!parsed.success) {
-      throw this.budgets.accountingFailure(
+      throw this.ledger.accountingFailure(
         `provider returned invalid usage: ${parsed.error.issues.map((issue) => issue.message).join('; ')}`,
         parsed.error,
         onEvent,
@@ -86,7 +85,7 @@ export class MeteredProviderAdapter implements ProviderAdapter {
     return parsed.data;
   }
 
-  private estimate(usage: Usage, onEvent?: BudgetEventListener): CostEstimate {
+  private estimate(usage: Usage, onEvent?: CostEventListener): CostEstimate {
     if (usage.tokensIn === 0 && usage.tokensOut === 0) {
       return {
         usd: 0,
@@ -102,7 +101,7 @@ export class MeteredProviderAdapter implements ProviderAdapter {
     try {
       raw = this.delegate.cost(usage);
     } catch (error) {
-      throw this.budgets.accountingFailure(
+      throw this.ledger.accountingFailure(
         `provider cost lookup failed for ${this.name}/${usage.model}`,
         error,
         onEvent,
@@ -110,14 +109,14 @@ export class MeteredProviderAdapter implements ProviderAdapter {
     }
     const parsed = CostEstimateSchema.safeParse(raw);
     if (!parsed.success) {
-      throw this.budgets.accountingFailure(
+      throw this.ledger.accountingFailure(
         `provider returned invalid cost: ${parsed.error.issues.map((issue) => issue.message).join('; ')}`,
         parsed.error,
         onEvent,
       );
     }
     if (parsed.data.tokensIn !== usage.tokensIn || parsed.data.tokensOut !== usage.tokensOut) {
-      throw this.budgets.accountingFailure(
+      throw this.ledger.accountingFailure(
         'provider cost token totals do not match usage',
         undefined,
         onEvent,
@@ -129,9 +128,9 @@ export class MeteredProviderAdapter implements ProviderAdapter {
 
 export function meterProviderAdapter(
   adapter: ProviderAdapter,
-  budgets: BudgetManager,
+  ledger: CostLedger,
 ): ProviderAdapter {
-  return new MeteredProviderAdapter(adapter, budgets);
+  return new MeteredProviderAdapter(adapter, ledger);
 }
 
 function addUsage(current: Usage | null, next: Usage): Usage {
@@ -144,15 +143,5 @@ function addUsage(current: Usage | null, next: Usage): Usage {
     ...(cachedInputTokens > 0 ? { cachedInputTokens } : {}),
     ...(reportedCostUsd > 0 ? { reportedCostUsd } : {}),
     model: next.model,
-  };
-}
-
-function normalizeBudgetStatus(result: RunResult, receipt: BudgetReceipt): RunResult {
-  if (receipt.exceeded.length === 0) return result;
-  const scopes = receipt.exceeded.map((limit) => limit.scope).join(', ');
-  return {
-    ...result,
-    status: 'budget_exceeded',
-    summary: `${result.summary}\nBudget exceeded: ${scopes}`,
   };
 }

@@ -38,6 +38,7 @@ function fmtElapsed(ms: number): string {
 function bodyFor(kind: CheckpointKind, prompt: string): string {
   switch (kind) {
     case 'plan-approval':
+    case 'model-route-approval':
     case 'final-review':
     case 'risky-change-confirmation':
     case 'goal-refinement':
@@ -46,8 +47,6 @@ function bodyFor(kind: CheckpointKind, prompt: string): string {
       // is rendered as part of the prompt string by the orchestrator,
       // so the CLI just shows the prompt + the standard action menu.
       return `${prompt}\n\n${color.prompt('[ approve | comment <text> | reject ]')}`;
-    case 'budget-exceeded':
-      return `${prompt}\n\n${color.prompt('[ stop | increase | continue-once ]')}`;
     case 'goal-clarification':
     case 'merge-conflict':
     case 'escalation':
