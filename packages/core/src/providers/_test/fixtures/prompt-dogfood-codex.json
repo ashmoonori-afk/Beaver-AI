@@ -1,0 +1,37 @@
+{
+  "name": "prompt-dogfood-codex",
+  "expectStdinContainsAll": [
+    "You operate under Beaver's immutable execution policy.",
+    "You are an implementation agent in Beaver's durable workflow engine.",
+    "Use explicit sections and ordered steps for multi-stage work.",
+    "Implement the requested change end to end.",
+    "DOGFOOD_CODEX_TASK: inspect the disposable workspace without changing tracked files."
+  ],
+  "expectStdinExcludes": [
+    "Choose a well-supported approach and carry it through",
+    "Review against the acceptance criteria and actual repository evidence."
+  ],
+  "expectStdinOrder": [
+    "You operate under Beaver's immutable execution policy.",
+    "You are an implementation agent in Beaver's durable workflow engine.",
+    "## Model tuning",
+    "Use explicit sections and ordered steps for multi-stage work.",
+    "## Role",
+    "Implement the requested change end to end.",
+    "DOGFOOD_CODEX_TASK: inspect the disposable workspace without changing tracked files."
+  ],
+  "expectStdinSha256": "9478ccba662fd8f8ffc693397b6526a87ea5db1bc5b4300e561c4c52471d4690",
+  "events": [
+    { "type": "output_delta", "text": "Codex dogfood prompt accepted." },
+    { "type": "usage", "tokensIn": 64, "tokensOut": 24, "model": "dogfood-codex" },
+    { "type": "done", "reason": "end_turn" }
+  ],
+  "finalResult": {
+    "status": "ok",
+    "summary": "codex dogfood complete",
+    "artifacts": [],
+    "usage": { "tokensIn": 64, "tokensOut": 24, "model": "dogfood-codex" },
+    "rawTranscriptPath": ".beaver-transcript.jsonl"
+  },
+  "exitCode": 0
+}

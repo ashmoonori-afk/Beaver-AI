@@ -1,5 +1,9 @@
 import type { Task, TaskRole } from '../plan/schema.js';
-import { resolveAndComposeModelPrompt, type ResolvedModelPrompt } from '../prompts/composer.js';
+import {
+  resolveAndComposeModelPrompt,
+  type PromptComponentManifestEntry,
+  type ResolvedModelPrompt,
+} from '../prompts/composer.js';
 import type { PromptPresetRegistry } from '../prompts/presets.js';
 import type { ModelRouteSelector } from '../models/schema.js';
 
@@ -24,6 +28,7 @@ export interface PreparedTaskInvocation {
   systemPrompt: string;
   promptPresetId: string | null;
   usedCoreOverride: boolean;
+  componentManifest: readonly PromptComponentManifestEntry[];
 }
 
 /**
@@ -54,5 +59,6 @@ export function prepareTaskInvocation(input: PrepareTaskInvocationInput): Prepar
     systemPrompt: resolvedPrompt.prompt,
     promptPresetId: resolvedPrompt.presetId,
     usedCoreOverride: resolvedPrompt.usedCoreOverride,
+    componentManifest: resolvedPrompt.componentManifest,
   });
 }

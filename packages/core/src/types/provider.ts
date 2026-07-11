@@ -19,6 +19,11 @@ export type Capability = z.infer<typeof CapabilitySchema>;
 export const CapabilitiesSchema = z.array(CapabilitySchema);
 export type Capabilities = z.infer<typeof CapabilitiesSchema>;
 
+/** How Beaver's composed instruction reaches the provider for this adapter instance. */
+export const PROMPT_DELIVERY_MODES = ['system-append', 'user-prefix', 'unknown'] as const;
+export const PromptDeliveryModeSchema = z.enum(PROMPT_DELIVERY_MODES);
+export type PromptDeliveryMode = z.infer<typeof PromptDeliveryModeSchema>;
+
 // RunStatus — provider-adapters.md RunResult.status.
 export const RUN_STATUSES = ['ok', 'failed', 'timeout', 'aborted'] as const;
 export const RunStatusSchema = z.enum(RUN_STATUSES);
@@ -60,6 +65,8 @@ export type RunResult = z.infer<typeof RunResultSchema>;
 export interface ProviderAdapter {
   readonly name: string;
   readonly capabilities: Capabilities;
+  /** Per-instance transport semantics; custom adapters should report `unknown` when unspecified. */
+  readonly promptDeliveryMode?: PromptDeliveryMode;
   run(opts: RunOptions): Promise<RunResult>;
   cost(usage: Usage): CostEstimate;
 }

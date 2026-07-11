@@ -63,6 +63,8 @@ import {
   type ParentRunContext,
   type Plan,
   type Planner,
+  type PromptComponentManifestEntry,
+  type PromptPresetRegistry,
   type ProviderAdapter,
   type Refiner,
   type RunState,
@@ -88,6 +90,8 @@ export interface BeaverOptions {
   commonCorePrompt?: string;
   /** Optional role instruction overrides layered after the common core. */
   rolePrompts?: Partial<Record<TaskRole, string>>;
+  /** Prompt preset registry override for project policy and controlled evals. */
+  promptPresetRegistry?: PromptPresetRegistry;
   /** Override the SQLite path (default: <rootPath>/.beaver/beaver.db). */
   dbPath?: string;
   /** Auto-answer the final-review checkpoint with 'approve'. Default true
@@ -460,6 +464,7 @@ export class Beaver {
         promptPresetId: string | null,
         usedCoreOverride: boolean,
         systemPrompt: string,
+        componentManifest: readonly PromptComponentManifestEntry[] = [],
         taskId?: string,
         routeSetId?: string,
       ): void => {
@@ -494,6 +499,9 @@ export class Beaver {
             profileId: route.profileId,
             promptPresetId,
             usedCoreOverride,
+            deliveryMode: rawAdapters[route.provider].promptDeliveryMode ?? 'unknown',
+            hashScope: 'beaver-composed-instruction',
+            componentManifest,
             ...(routeSetId !== undefined ? { routeSetId } : {}),
             sha256: createHash('sha256').update(systemPrompt).digest('hex'),
           }),
@@ -554,6 +562,9 @@ export class Beaver {
               commonCore,
               profile: route.profile,
               rolePrompt: rolePrompts[logicalRole],
+              ...(this.opts.promptPresetRegistry !== undefined
+                ? { presetRegistry: this.opts.promptPresetRegistry }
+                : {}),
               ...(runOptions.systemPrompt !== undefined
                 ? { taskPrompt: runOptions.systemPrompt }
                 : {}),
@@ -563,6 +574,7 @@ export class Beaver {
               prompt.presetId,
               prompt.usedCoreOverride,
               prompt.prompt,
+              prompt.componentManifest,
               undefined,
               routeSetId,
             );
@@ -813,12 +825,16 @@ export class Beaver {
                 : {}),
               recommendedRoute: approvedRoleRoutes[task.role],
               rolePrompts,
+              ...(this.opts.promptPresetRegistry !== undefined
+                ? { presetRegistry: this.opts.promptPresetRegistry }
+                : {}),
             });
             recordRoute(
               invocation.route,
               invocation.promptPresetId,
               invocation.usedCoreOverride,
               invocation.systemPrompt,
+              invocation.componentManifest,
               task.id,
               approvedRouteSetId,
             );

@@ -13,7 +13,9 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import {
   ClaudeCodeAdapter,
   CodexAdapter,
+  DEFAULT_MODEL_PROMPT_PRESETS,
   PlanSchema,
+  PromptPresetRegistry,
   answerCheckpoint,
   insertRate,
   listCostsByRun,
@@ -667,12 +669,33 @@ describe('Beaver.run() E2E (mock-cli driven)', () => {
         db,
         providerForRate: 'claude-code',
       });
-      const codexAdapter = new CodexAdapter({
+      const codexDelegate = new CodexAdapter({
         cliPath: process.execPath,
         defaultArgs: [MOCK_CLI, path.join(FX_DIR, 'codex-normal.json')],
         db,
         providerForRate: 'codex',
       });
+      const coderSystemPrompts: string[] = [];
+      const codexAdapter: ProviderAdapter = {
+        name: codexDelegate.name,
+        capabilities: codexDelegate.capabilities,
+        promptDeliveryMode: codexDelegate.promptDeliveryMode,
+        cost: (usage) => codexDelegate.cost(usage),
+        run: (options) => {
+          coderSystemPrompts.push(options.systemPrompt ?? '');
+          return codexDelegate.run(options);
+        },
+      };
+      const promptPresetRegistry = new PromptPresetRegistry(
+        DEFAULT_MODEL_PROMPT_PRESETS.map((preset) =>
+          preset.id === 'beaver-codex'
+            ? {
+                ...preset,
+                tuningSection: `${preset.tuningSection ?? ''}\n\nAPI_PRESET_REGISTRY_CANARY`,
+              }
+            : preset,
+        ),
+      );
       const plan = PlanSchema.parse({
         version: 1,
         goal: 'multi model',
@@ -706,6 +729,7 @@ describe('Beaver.run() E2E (mock-cli driven)', () => {
         dbPath,
         claudeAdapter,
         codexAdapter,
+        promptPresetRegistry,
       });
 
       const result = await beaver.run({ goal: 'multi-model workflow', plan });
@@ -720,6 +744,8 @@ describe('Beaver.run() E2E (mock-cli driven)', () => {
       ]);
       expect(listEventsByType(db, result.runId, 'model.route.selected')).toHaveLength(2);
       expect(listEventsByType(db, result.runId, 'prompt.resolved')).toHaveLength(2);
+      expect(coderSystemPrompts).toHaveLength(1);
+      expect(coderSystemPrompts[0]).toContain('API_PRESET_REGISTRY_CANARY');
       expect(listEventsByType(db, result.runId, 'agent.usage')).toHaveLength(2);
       expect(listLogLinesSince(db, result.runId, 0).length).toBeGreaterThan(0);
       expect(listCostsByRun(db, result.runId)).toHaveLength(2);

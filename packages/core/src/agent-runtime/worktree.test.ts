@@ -27,6 +27,14 @@ function runGit(cwd: string, args: string[]): void {
   }
 }
 
+function readGit(cwd: string, args: string[]): string {
+  const res = spawnSync('git', args, { cwd, stdio: 'pipe', encoding: 'utf8' });
+  if (res.status !== 0) {
+    throw new Error(`git ${args.join(' ')} failed (${res.status}): ${res.stderr}`);
+  }
+  return res.stdout.trim();
+}
+
 beforeEach(() => {
   scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'beaver-worktree-'));
   repoRoot = path.join(scratch, 'repo');
@@ -146,6 +154,44 @@ describe('mergeBranchInto (Phase 2-A INTEGRATING)', () => {
     });
     expect(fs.readFileSync(path.join(repoRoot, 'agent-edit.ts'), 'utf8')).toContain('edited');
   });
+
+  it.each([
+    ['ignored', true],
+    ['unignored', false],
+  ] as const)(
+    'commits user output while excluding %s Beaver runtime state',
+    async (_label, ignoreRuntime) => {
+      if (ignoreRuntime) {
+        fs.writeFileSync(path.join(repoRoot, '.gitignore'), '.beaver/\n', 'utf8');
+        runGit(repoRoot, ['add', '.gitignore']);
+        runGit(repoRoot, ['commit', '--quiet', '-m', 'ignore Beaver runtime']);
+      }
+      const wtPath = path.join(scratch, `wt-runtime-${ignoreRuntime ? 'ignored' : 'visible'}`);
+      const handle = await createWorktree({
+        repoRoot,
+        runId: 'r1',
+        agentId: `runtime-${ignoreRuntime ? 'ignored' : 'visible'}`,
+        path: wtPath,
+      });
+      fs.mkdirSync(path.join(wtPath, '.beaver'), { recursive: true });
+      fs.writeFileSync(path.join(wtPath, '.beaver', 'runtime.db'), 'runtime only\n');
+      fs.mkdirSync(path.join(wtPath, '.beaver-dogfood'), { recursive: true });
+      fs.writeFileSync(path.join(wtPath, '.beaver-dogfood', 'result.json'), '{}\n');
+
+      await expect(
+        commitWorktreeChanges({ workdir: wtPath, message: 'beaver: runtime exclusion' }),
+      ).resolves.toEqual({ committed: true });
+
+      const committedPaths = readGit(wtPath, ['show', '--pretty=format:', '--name-only', 'HEAD'])
+        .split(/\r?\n/)
+        .filter(Boolean);
+      expect(committedPaths).toEqual(['.beaver-dogfood/result.json']);
+      expect(readGit(wtPath, ['status', '--short', '--untracked-files=all'])).toBe(
+        ignoreRuntime ? '' : '?? .beaver/runtime.db',
+      );
+      await removeWorktree({ repoRoot, path: handle.path, branch: handle.branch });
+    },
+  );
 
   it('fast-forwards a clean per-task branch into HEAD', async () => {
     const wtPath = path.join(scratch, 'wt-clean');

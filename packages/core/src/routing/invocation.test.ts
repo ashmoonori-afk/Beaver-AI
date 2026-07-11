@@ -31,6 +31,12 @@ describe('prepareTaskInvocation', () => {
     expect(invocation.systemPrompt).toContain('COMMON CORE');
     expect(invocation.systemPrompt).toContain('## Role\n\nCODER ROLE');
     expect(invocation.promptPresetId).toBe('beaver-codex');
+    expect(invocation.componentManifest.map((component) => component.kind)).toEqual([
+      'policy-envelope',
+      'execution-core',
+      'model-tuning',
+      'role',
+    ]);
   });
 
   it('re-resolves route and prompt for an explicit model switch', () => {

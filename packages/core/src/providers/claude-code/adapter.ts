@@ -11,6 +11,7 @@ import { computeCost } from '../../cost/cost.js';
 import type { AgentEvent } from '../../types/event.js';
 import type {
   Capabilities,
+  PromptDeliveryMode,
   ProviderAdapter,
   RunOptions,
   RunResult,
@@ -68,8 +69,11 @@ export function claudePrintArgs(extraArgs: readonly string[] = [], readOnly = fa
 export class ClaudeCodeAdapter implements ProviderAdapter {
   readonly name = 'claude-code';
   readonly capabilities: Capabilities = ['file-edit', 'web', 'sandbox', 'streaming'];
+  readonly promptDeliveryMode: PromptDeliveryMode;
 
-  constructor(private readonly opts: ClaudeCodeAdapterOptions) {}
+  constructor(private readonly opts: ClaudeCodeAdapterOptions) {
+    this.promptDeliveryMode = opts.defaultArgs === undefined ? 'system-append' : 'user-prefix';
+  }
 
   cost(usage: Usage): CostEstimate {
     return computeCost(this.opts.db, usage, {

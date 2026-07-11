@@ -16,6 +16,17 @@ export const FixtureSchema = z.object({
   exitCode: z.number().int().default(0),
   /** When set, mock CLI exits 3 if its stdin does not include this substring. */
   expectStdinContains: z.string().optional(),
+  /** Every substring must occur in stdin. Useful for composed prompt probes. */
+  expectStdinContainsAll: z.array(z.string().min(1)).optional(),
+  /** No listed substring may occur in stdin. */
+  expectStdinExcludes: z.array(z.string().min(1)).optional(),
+  /** Substrings must occur in this exact relative order. */
+  expectStdinOrder: z.array(z.string().min(1)).optional(),
+  /** Exact SHA-256 of stdin, proving the complete transport payload. */
+  expectStdinSha256: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
   /** Delay between successive events on stdout (ms). 0 = no delay. */
   delayBetweenEventsMs: z.number().int().nonnegative().default(0),
 });

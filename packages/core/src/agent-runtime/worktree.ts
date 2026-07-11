@@ -76,14 +76,18 @@ export async function commitWorktreeChanges(
   const status = await runGitCapture(options.workdir, ['status', '--porcelain']);
   if (status.trim().length === 0) return { committed: false };
 
+  // Adding explicit negative pathspecs for an ignored `.beaver/` makes Git
+  // return exit 1 even though the user changes are staged. Stage normally,
+  // then remove Beaver-owned runtime paths from the index. This also works
+  // when the target repository has not added `.beaver/` to its gitignore.
+  await runGit(options.workdir, ['add', '-A', '--', '.']);
   await runGit(options.workdir, [
-    'add',
-    '-A',
+    'reset',
+    '--quiet',
+    'HEAD',
     '--',
-    '.',
-    ':(exclude).beaver',
-    ':(exclude).beaver/**',
-    ':(exclude).beaver-transcript.jsonl',
+    '.beaver',
+    '.beaver-transcript.jsonl',
   ]);
   const staged = await runGitExitCode(options.workdir, ['diff', '--cached', '--quiet']);
   if (staged === 0) return { committed: false };

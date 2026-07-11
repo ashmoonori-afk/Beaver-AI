@@ -52,6 +52,13 @@ function mkAdapter(fixturePath: string): CodexAdapter {
   });
 }
 
+describe('CodexAdapter prompt delivery metadata', () => {
+  it('reports user-prefix delivery for production and fixture transports', () => {
+    expect(new CodexAdapter({ db }).promptDeliveryMode).toBe('user-prefix');
+    expect(mkAdapter(fx('codex-normal.json')).promptDeliveryMode).toBe('user-prefix');
+  });
+});
+
 describe('CodexAdapter.run — happy path', () => {
   it('returns status=ok with merged usage and a non-empty summary', async () => {
     const adapter = mkAdapter(fx('codex-normal.json'));

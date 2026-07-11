@@ -15,6 +15,8 @@
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "test": "vitest run",
+    "dogfood:prompt": "vitest run packages/beaver-ai/src/prompt-dogfood.test.ts",
+    "dogfood:prompt:live": "node --import=tsx packages/beaver-ai/src/dogfood/senpi-prompt-live.ts",
     "check": "pnpm lint && pnpm format:check && pnpm typecheck && pnpm test && pnpm build",
     "format": "prettier --write .",
     "format:check": "prettier --check ."
