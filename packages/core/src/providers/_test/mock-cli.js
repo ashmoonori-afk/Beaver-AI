@@ -7,8 +7,8 @@
 //
 // Behavior:
 //   - reads stdin to end (lets the parent close the pipe cleanly).
-//   - if fixture.expectStdinContains is set and the substring is missing,
-//     exits 3 with a clear stderr message.
+//   - validates optional stdin substring, exclusion, ordering, and hash probes;
+//     exits 3 with a clear stderr message when one fails.
 //   - emits each event from fixture.events as one JSONL line on stdout,
 //     in order, synchronously.
 //   - if fixture.finalResult is set, emits one final JSONL line
@@ -16,6 +16,7 @@
 //   - exits with fixture.exitCode (default 0).
 
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 
 const fixturePath = process.argv[2];
 if (!fixturePath) {
@@ -30,14 +31,44 @@ process.stdin.on('data', (c) => chunks.push(c));
 process.stdin.on('end', () => {
   const stdin = Buffer.concat(chunks).toString('utf8');
 
+  function fail(message) {
+    process.stderr.write(`mock-cli: ${message}\n`);
+    process.exit(3);
+  }
+
   if (
     typeof fixture.expectStdinContains === 'string' &&
     !stdin.includes(fixture.expectStdinContains)
   ) {
-    process.stderr.write(
-      `mock-cli: stdin missing expected substring "${fixture.expectStdinContains}"\n`,
-    );
-    process.exit(3);
+    fail(`stdin missing expected substring ${JSON.stringify(fixture.expectStdinContains)}`);
+  }
+
+  for (const expected of fixture.expectStdinContainsAll ?? []) {
+    if (!stdin.includes(expected)) {
+      fail(`stdin missing expected substring ${JSON.stringify(expected)}`);
+    }
+  }
+
+  for (const excluded of fixture.expectStdinExcludes ?? []) {
+    if (stdin.includes(excluded)) {
+      fail(`stdin contains excluded substring ${JSON.stringify(excluded)}`);
+    }
+  }
+
+  let orderCursor = 0;
+  for (const expected of fixture.expectStdinOrder ?? []) {
+    const index = stdin.indexOf(expected, orderCursor);
+    if (index < 0) {
+      fail(`stdin is missing or misorders substring ${JSON.stringify(expected)}`);
+    }
+    orderCursor = index + expected.length;
+  }
+
+  if (typeof fixture.expectStdinSha256 === 'string') {
+    const actual = createHash('sha256').update(stdin).digest('hex');
+    if (actual !== fixture.expectStdinSha256) {
+      fail(`stdin sha256 mismatch: expected ${fixture.expectStdinSha256}, got ${actual}`);
+    }
   }
 
   const delay = Number(fixture.delayBetweenEventsMs) || 0;

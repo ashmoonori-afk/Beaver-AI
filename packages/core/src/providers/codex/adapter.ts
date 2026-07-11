@@ -18,6 +18,7 @@ import { computeCost } from '../../cost/cost.js';
 import type { AgentEvent } from '../../types/event.js';
 import type {
   Capabilities,
+  PromptDeliveryMode,
   ProviderAdapter,
   RunOptions,
   RunResult,
@@ -82,6 +83,7 @@ export function codexExecArgs(extraArgs: readonly string[] = [], readOnly = fals
 export class CodexAdapter implements ProviderAdapter {
   readonly name = 'codex';
   readonly capabilities: Capabilities = ['file-edit', 'sandbox', 'streaming'];
+  readonly promptDeliveryMode: PromptDeliveryMode = 'user-prefix';
 
   constructor(private readonly opts: CodexAdapterOptions) {}
 

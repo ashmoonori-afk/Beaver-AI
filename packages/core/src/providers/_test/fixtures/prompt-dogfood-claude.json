@@ -1,0 +1,37 @@
+{
+  "name": "prompt-dogfood-claude",
+  "expectStdinContainsAll": [
+    "You operate under Beaver's immutable execution policy.",
+    "You are an implementation agent in Beaver's durable workflow engine.",
+    "Choose a well-supported approach and carry it through",
+    "Review against the acceptance criteria and actual repository evidence.",
+    "DOGFOOD_CLAUDE_TASK: review the disposable workspace without changing tracked files."
+  ],
+  "expectStdinExcludes": [
+    "Use explicit sections and ordered steps for multi-stage work.",
+    "Implement the requested change end to end."
+  ],
+  "expectStdinOrder": [
+    "You operate under Beaver's immutable execution policy.",
+    "You are an implementation agent in Beaver's durable workflow engine.",
+    "## Model tuning",
+    "Choose a well-supported approach and carry it through",
+    "## Role",
+    "Review against the acceptance criteria and actual repository evidence.",
+    "DOGFOOD_CLAUDE_TASK: review the disposable workspace without changing tracked files."
+  ],
+  "expectStdinSha256": "c085b6655c0e21be0c853ef6677dd4dd92e7b9fe6ad9afb8cdf394a5b3506fd5",
+  "events": [
+    { "type": "message_delta", "text": "Claude dogfood prompt accepted." },
+    { "type": "usage", "tokensIn": 80, "tokensOut": 12, "model": "dogfood-claude" },
+    { "type": "stop", "reason": "end_turn" }
+  ],
+  "finalResult": {
+    "status": "ok",
+    "summary": "claude dogfood complete",
+    "artifacts": [],
+    "usage": { "tokensIn": 80, "tokensOut": 12, "model": "dogfood-claude" },
+    "rawTranscriptPath": ".beaver-transcript.jsonl"
+  },
+  "exitCode": 0
+}

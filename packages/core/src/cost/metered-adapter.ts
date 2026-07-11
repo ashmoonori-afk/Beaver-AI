@@ -1,5 +1,11 @@
 import type { AgentEvent } from '../types/event.js';
-import type { ProviderAdapter, RunOptions, RunResult, Capabilities } from '../types/provider.js';
+import type {
+  ProviderAdapter,
+  RunOptions,
+  RunResult,
+  Capabilities,
+  PromptDeliveryMode,
+} from '../types/provider.js';
 import {
   CostEstimateSchema,
   UsageSchema,
@@ -14,6 +20,7 @@ import { CostLedger, type CostEventListener } from './manager.js';
 export class MeteredProviderAdapter implements ProviderAdapter {
   readonly name: string;
   readonly capabilities: Capabilities;
+  readonly promptDeliveryMode?: PromptDeliveryMode;
 
   constructor(
     private readonly delegate: ProviderAdapter,
@@ -21,6 +28,9 @@ export class MeteredProviderAdapter implements ProviderAdapter {
   ) {
     this.name = delegate.name;
     this.capabilities = delegate.capabilities;
+    if (delegate.promptDeliveryMode !== undefined) {
+      this.promptDeliveryMode = delegate.promptDeliveryMode;
+    }
   }
 
   cost(usage: Usage): CostEstimate {

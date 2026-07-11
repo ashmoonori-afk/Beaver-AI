@@ -52,6 +52,13 @@ function mkAdapter(fixturePath: string): ClaudeCodeAdapter {
   });
 }
 
+describe('ClaudeCodeAdapter prompt delivery metadata', () => {
+  it('reports production system append and fixture stdin prefix semantics honestly', () => {
+    expect(new ClaudeCodeAdapter({ db }).promptDeliveryMode).toBe('system-append');
+    expect(mkAdapter(fx('claude-normal.json')).promptDeliveryMode).toBe('user-prefix');
+  });
+});
+
 describe('ClaudeCodeAdapter.run — happy path', () => {
   it('returns status=ok with merged usage and a non-empty summary', async () => {
     const adapter = mkAdapter(fx('claude-normal.json'));
