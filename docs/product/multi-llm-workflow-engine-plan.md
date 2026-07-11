@@ -109,14 +109,14 @@ Beaver의 제품 표면은 **터미널 CLI와 headless TypeScript API**로 통�
 | Git 격리 | 부분 구현 | Plan은 dependency-aware 순차·병렬 worktree, PRD는 별도 dispatcher의 task별 worktree를 사용하며 양쪽 모두 실제 diff review, auto-commit, merge 수행 | 공통 attempt/integration/conflict contract, 실패 attempt artifact 보존, 통합 후 자동 검증 |
 | 공급자 adapter | 사용 가능 | Claude Code와 Codex CLI, timeout/abort, Codex 0.144.1 실행 인수, thread/turn/item JSONL parser와 final message | request ID와 authoritative usage provenance, 더 넓은 version conformance, cross-platform tool gate |
 | 모델 registry와 routing | 사용 가능 | 내장 Claude/Codex profile, 프론티어 우선 부트스트랩, LLM 역할별 추천, `model-route-approval`, `explicit > approved recommendation > task > role > default`, route event | capability/data/context eligibility와 평가 기반 추천 정책, catalog snapshot, 더 많은 model family |
-| model prompt | 사용 가능 | senpi식 common core + family tuning/core override + role prompt composer, preset resolve, `prompt.resolved` SHA-256 event | ordered component manifest, encrypted snapshot, project/org override, `prompt.changed` |
+| model prompt | 사용 가능 | senpi를 참고한 execution core/family preset resolver에 Beaver 불변 envelope·role contract를 합성. ordered component hash manifest, 전달 방식·hash scope·최종 SHA-256 | encrypted snapshot, project/org override, dynamic tool/context fact, exact-version preset, `prompt.changed` |
 | 사람 승인 | 사용 가능 | 같은 TTY prompt, SQLite checkpoint lifecycle, 별도 query/answer 명령, 일반 자동 승인과 분리된 `model-route-approval`/`--approve-model-routes` | actor identity, deadline 정책, 재개 후 checkpoint session 복원 |
 | 토큰·비용 계산 | 사용 가능 | `MeteredProviderAdapter`와 `CostLedger`가 호출별 사용량·USD 비용, run/task 누계, `costs --json`을 제공. Beaver 자체 지출 상한·경고·자동 정지는 없음 | request ID reconciliation, authoritative/estimated provenance, node/attempt projection |
 | review | 부분 구현 | 실제 Git diff evidence를 reviewer에 전달하고 malformed/transport/missing evidence를 fail closed, bounded retry | 자동 lint/test/build command evidence, base/head와 allowed-path manifest, signed artifact bundle |
 | 로그와 재개 | 부분 구현 | append-only event ID cursor tail은 terminal 상태 후 drain하고 종료; canonical project ID를 모든 CLI 명령에서 공유 | `resume`은 아직 상태 변경만 하므로 durable scheduler replay 구현 필요 |
 | persistence | 사용 가능 | SQLite migration과 project/run/task/agent/event/checkpoint/cost/PRD/log DAO, model recommendation/approval, route/prompt/cost event | workflow/node attempt/router/prompt/tool/artifact/verification projection과 recovery invariant |
 | local wiki | 사용 가능 | markdown bootstrap, ingest, query, checkpoint hint | 선택한 문맥과 citation을 prompt snapshot에 연결하고 민감 정보 정책 추가 |
-| test/release baseline | 전환 중 | 복구된 test suite, root `pnpm check`, terminal archive build workflow | fresh clone 전체 gate와 bundle smoke를 안정화하고 문서 claim을 CI 증거와 맞춤 |
+| test/release baseline | 부분 구현 | 복구된 test suite, root `pnpm check`, terminal archive build workflow | fresh clone 전체 gate와 bundle smoke를 안정화하고 문서 claim을 CI 증거와 맞춤 |
 
 ### 4.1 이번 전환에서 완료된 신뢰 기반
 
@@ -126,7 +126,7 @@ Beaver의 제품 표면은 **터미널 CLI와 headless TypeScript API**로 통�
 - `costs [run-id] [--json]`, `models [--json]`, 실제 task/cost 기반 `status`가 제공된다.
 - 부트스트랩 조언자는 활성 카탈로그에서 오케스트레이터와 역할별 모델을 추천하고, 실제 계획·작업 전에 영속 `model-route-approval`을 요구한다. 오케스트레이터는 가능한 경우 프론티어 등급과 `claude-code/best` 같은 이동 별칭을 우선한다.
 - 승인 뒤 route는 invocation과 retry마다 `explicit > approved recommendation > task > role > default` 순서로 resolve되고 `model.route.selected`에 source와 model이 기록된다.
-- senpi식 common core, model-family tuning 또는 core override, role prompt composer가 실행 경로에 연결되고 최종 SHA-256이 `prompt.resolved`에 기록된다.
+- senpi를 참고한 execution core와 model-family preset resolver에 Beaver 불변 policy envelope와 role contract를 합성한다. `prompt.resolved`는 ordered component manifest, 전달 방식, hash scope와 최종 SHA-256을 기록한다.
 - `MeteredProviderAdapter`와 `CostLedger`가 provider 호출에 연결되어 입력·출력 토큰, 계산된 USD 비용, run/task 누계와 cost tick을 기록한다.
 - Codex 0.144.1 실행 계약과 thread/turn/item JSONL parsing, final assistant message 수집을 반영했다.
 - Plan task ledger와 실제 task status rollup이 연결되었다.
@@ -155,7 +155,7 @@ PRD는 별도 순차 dispatcher에서 task별 worktree를 사용하고, Plan은 
 
 #### P1 — usage와 prompt provenance가 아직 완전하지 않음
 
-cost ledger와 prompt hash는 존재하지만 provider-native request ID, catalog/rate source, ordered prompt component manifest, encrypted snapshot, project/org override, `prompt.changed`는 구현해야 한다. usage가 제공되지 않는 공급자를 0 비용으로 오해하지 않는 정책도 명문화해야 한다.
+cost ledger와 ordered prompt component hash manifest는 존재하지만 provider-native request ID, catalog/rate source, durable/encrypted prompt snapshot, project/org override, `prompt.changed`는 구현해야 한다. usage가 제공되지 않는 공급자를 0 비용으로 오해하지 않는 정책도 명문화해야 한다.
 
 ## 5. 목표 아키텍처
 
@@ -393,14 +393,14 @@ senpi에서 채택한 핵심은 prompt 문구 자체보다 **공통 dynamic buil
 
 ### 8.1 현재 구현
 
-- `BEAVER_COMMON_CORE_PROMPT`가 workspace 범위, 기존 코드 확인, acceptance, evidence, 정직한 실패 보고를 모든 모델에 공통 적용한다.
+- `BEAVER_IMMUTABLE_POLICY_ENVELOPE`가 승인과 workspace 경계를 교체 불가능한 첫 component로 적용하고, `BEAVER_COMMON_CORE_PROMPT`는 교체 가능한 실행 core를 제공한다.
 - `PromptPresetRegistry`는 profile metadata와 model family/model matcher로 preset을 resolve하고 동률 최고 우선순위는 fail closed한다.
 - Claude, Codex, GPT family의 얇은 `tuningSection` preset이 있으며 예외 모델을 위한 `corePrompt` contract도 지원한다.
 - planner, coder, reviewer, tester, integrator, summarizer role prompt를 공통 core와 model tuning 뒤에 합성한다.
 - invocation과 task retry마다 active route를 다시 resolve하고 prompt를 다시 합성한다.
-- `prompt.resolved`에 role/task, profile, preset, core override 여부, 최종 system prompt SHA-256을 저장한다.
+- `prompt.resolved`에 role/task, profile, preset, core override 여부, 원문 없는 ordered component ID/version/source/hash manifest, provider 전달 방식, hash scope, 최종 Beaver 합성 SHA-256을 저장한다.
 
-현재 구현은 prompt hash와 선택 근거를 감사할 수 있는 foundation이다. 전체 prompt 본문, ordered component version, token estimate, project/org override까지 저장하는 snapshot system은 아직 아니다.
+현재 구현은 prompt hash와 구성 순서, 선택 근거를 감사할 수 있는 foundation이다. 전체 prompt 본문 또는 암호화 blob, token estimate, project/org override까지 저장하는 snapshot system은 아직 아니다. Claude Code는 Beaver 문자열을 native system prompt에 append하고 Codex는 task 앞 user instruction으로 prefix하므로, 저장된 hash는 공급자의 숨겨진 전체 system prompt가 아니라 `beaver-composed-instruction` 범위다.
 
 ### 8.2 목표 합성 순서
 
@@ -432,11 +432,11 @@ senpi에서 채택한 핵심은 prompt 문구 자체보다 **공통 dynamic buil
 현재 저장:
 
 - `model.route.selected`: route source, role/task, profile, provider, model
-- `prompt.resolved`: profile, preset, core override, SHA-256
+- `prompt.resolved`: profile, preset, core override, ordered component manifest, `system-append | user-prefix` 전달 방식, `beaver-composed-instruction` hash scope, 최종 SHA-256
 
 목표 projection:
 
-- `prompt_components`: 이름, 종류, semantic version, source, content hash, compatibility
+- `prompt_components`: 현재 event manifest를 query 가능한 projection으로 승격하고 compatibility와 project/org precedence를 추가
 - `prompt_presets`: family matcher, tuning/core reference, 기본 reasoning level, behavior fixture
 - `prompt_snapshots`: ordered component, 최종 content 또는 암호화 blob, token estimate, hash
 - `prompt.resolved`: model, preset, 선택 이유, component version
@@ -604,15 +604,17 @@ terminal rendering은 원장의 projection이며 별도 상태를 만들지 않�
 - invocation별 `explicit > approved recommendation > task > role > default` router와 route source event를 구현한다.
 - 역할별 LLM 추천을 카탈로그로 검증하고 `model-route-approval`로 확정한다.
 - recoverable provider error의 bounded fallback event를 유지한다.
-- senpi 방식 common core, family tuning/core override, role composer와 matcher를 구현한다.
+- senpi를 참고한 common execution core와 family preset matcher/core override에 Beaver role composer를 연결한다.
+- 불변 policy envelope와 원문 없는 ordered component hash manifest, provider delivery mode/hash scope를 구현한다.
 - route를 retry마다 resolve해 model 전환 시 prompt를 재계산한다.
+- 결정적 prompt transport gate와 Claude Code·Codex live dogfood `pass@1` evidence를 추가한다.
 - CLI `models --json`, run route summary, `costs --json`을 제공한다.
 
 남은 범위:
 
 - immutable model catalog와 routing policy snapshot을 구현한다.
 - capability/data/context eligibility와 추천 품질 평가, deterministic fallback explanation을 구현한다.
-- ordered prompt component version, project/org override, encrypted snapshot, `prompt.changed`를 구현한다.
+- project/org override, encrypted prompt snapshot, dynamic tool/context/runtime fact, exact-version preset, `prompt.changed`를 구현한다.
 - reasoning level과 route score/제외 이유를 CLI에서 조회한다.
 - 원격 model family 3개와 local/OpenAI-compatible endpoint까지 conformance를 확대한다.
 
@@ -680,6 +682,160 @@ terminal rendering은 원장의 projection이며 별도 상태를 만들지 않�
 - 최소 3곳이 주간 사용을 유지하고 수동 orchestration 또는 review 시간이 줄었다고 측정한다.
 - 보안 검토가 workspace 격리, secret handling, audit completeness, runner update/rollback을 통과한다.
 - 규제 pilot마다 data flow와 retention policy가 모델·workspace 수준으로 재현된다.
+
+### 11.5 Current-status completion backlog
+
+이 백로그는 README의 `부분 구현` 세 항목과 `계획` 한 항목, 그리고 이 문서의 세분화된 `목표 정제와 PRD`, `계획과 의존성` gap을 실제 PR로 나눈다. 각 PR은 migration, 구현, fault test, 문서 claim을 함께 포함한다. 상태 표시는 아래 승격 gate가 모두 닫힐 때까지 `부분 구현` 또는 `계획`으로 유지한다.
+
+```mermaid
+flowchart LR
+    PLAN1["PLAN-1 capability contract"] --> DSL1["DSL-1 schema and compiler"]
+    DSL1 --> RT1["RT-1 runtime persistence"]
+    RT1 --> RT2["RT-2 durable scheduler"]
+    RT2 --> PRD1["PRD-1 Plan/PRD convergence"]
+    RT2 --> GIT1["GIT-1 attempt workspace"]
+    GIT1 --> EVID1["EVID-1 evidence bundle"]
+    PRD1 --> RES1["RES-1 replay and recovery"]
+    GIT1 --> RES1
+    EVID1 --> RES1
+    PRD1 --> DSL2["DSL-2 node executors"]
+    RES1 --> DSL3["DSL-3 public workflow and SDK"]
+    DSL2 --> DSL3
+    EVID1 --> DOG1["DOG-1 live prompt dogfood"]
+```
+
+#### 11.5.1 목표 정제와 PRD 수렴
+
+| PR | 의존성 | 산출물 | 정확한 수용 조건 |
+| --- | --- | --- | --- |
+| `PRD-1 input adapters` | `DSL-1` | 기존 `Plan`과 frozen PRD acceptance를 같은 compiled task-node IR로 바꾸는 두 adapter. PRD checkbox는 source of truth가 아니라 node event projection으로 갱신 | 같은 목표의 Plan/PRD fixture가 동일한 node key, dependency, acceptance, retry policy를 생성한다. adapter 이후 provider 호출은 없다 |
+| `PRD-2 shared attempts` | `RT-2`, `PRD-1` | `runPrdDispatch` 분기 대신 공통 scheduler에 node를 제출하고 기존 `prd_tasks`는 읽기 호환 projection으로만 유지 | Plan과 PRD E2E가 같은 `node_runs`/`node_attempts` DAO, workspace executor, reviewer, integrator를 사용한다. 전용 PRD retry loop 호출이 0건이다 |
+| `PRD-3 override provenance` | `EVID-1` | default/project/run 범위의 prompt·workflow override source, component version, content hash, 적용 순서를 snapshot에 기록 | project override를 적용한 run에서 최종 prompt hash까지 이어지는 ordered manifest를 재구성할 수 있다. 같은 snapshot replay는 같은 manifest와 hash를 낸다 |
+
+주요 수정 대상은 `packages/core/src/prd/dispatcher.ts`, `packages/core/src/orchestrator/loop.ts`, `packages/core/src/prd/parse-acceptance.ts`, `packages/beaver-ai/src/api.ts`다. 신규 코드는 `packages/core/src/workflow/adapters/plan.ts`와 `packages/core/src/workflow/adapters/prd.ts`에 둔다. `prd_tasks` 삭제는 기존 ledger 조회 호환이 끝난 뒤 별도 major migration으로 미룬다.
+
+#### 11.5.2 계획과 의존성 feasibility
+
+| PR | 의존성 | 산출물 | 정확한 수용 조건 |
+| --- | --- | --- | --- |
+| `PLAN-1 capability contract` | 없음 | `file-edit`, `web`, `sandbox`, `custom-tools`, `streaming`과 context/data/credential requirement를 공유 타입으로 정의하고 adapter·model profile에 지원 metadata 추가 | 자유 문자열 capability가 public schema를 통과하지 않는다. built-in profile과 adapter의 capability 불일치는 registry 구성 시 실패한다 |
+| `PLAN-2 graph compiler` | `PLAN-1` | task 배열을 안정적인 topological order와 ready set으로 compile하고 typed input/output reference, cycle, missing input, bounded retry/map를 검증 | task 배열을 역순으로 주어도 parent가 통합되기 전 child executor 호출은 0건이다. 동일 입력은 byte-identical IR hash를 만든다 |
+| `PLAN-3 policy feasibility` | `DSL-1`, model snapshot | 승인 route와 task requirement를 capability, credential availability, data class, context fit, tool policy에 대조하고 typed exclusion reason 기록 | impossible capability/data policy fixture는 coder 호출 전에 실패한다. route 변경이 필요하면 새 `model-route-approval` 없이는 worker가 시작되지 않는다 |
+
+수정 대상은 `packages/core/src/plan/schema.ts`, `packages/core/src/types/provider.ts`, `packages/core/src/models/schema.ts`, `packages/core/src/orchestrator/handoff.ts`, `packages/core/src/routing/`이다. compiler fixture는 unknown reference, cycle, impossible route, reversed task order, stable hash를 포함한다.
+
+#### 11.5.3 Git isolation과 integration contract
+
+| PR | 의존성 | 산출물 | 정확한 수용 조건 |
+| --- | --- | --- | --- |
+| `GIT-1 attempt workspace` | `RT-2` | attempt ID에 묶인 worktree/branch/base commit, ownership, cleanup state를 가진 `WorkspaceManager` | Plan·PRD·순차·병렬 fixture가 같은 manager를 사용한다. Beaver 소유가 아닌 dirty path는 cleanup하지 않고 typed conflict를 남긴다 |
+| `GIT-2 failure preservation` | `GIT-1`, `EVID-1` | 실패·timeout·abort 시 cleanup 전에 base/head, dirty diff, untracked manifest, artifact hash 보존 | 실패 attempt 100%에서 diff 또는 명시적인 `no-diff` reason을 조회할 수 있다. cleanup 뒤에도 artifact hash가 검증된다 |
+| `GIT-3 integration node` | `GIT-1`, `EVID-2` | plan-order merge, conflict checkpoint, merge effect receipt, rollback/cleanup, 통합 뒤 repository verification을 `git-integrate` executor로 통합 | worker 완료 순서가 달라도 merge commit 순서가 같다. conflict 후 kill/replay가 merge commit을 중복하지 않는다. 통합 후 required verification 실패는 run을 성공시키지 않는다 |
+
+주요 대상은 `packages/core/src/agent-runtime/worktree.ts`, 신규 `packages/core/src/workflow/executors/git-integrate.ts`, `packages/core/src/workspace/dao/artifacts.ts`다. 기존 Plan/PRD의 직접 `createWorktree`/`mergeBranchInto` 호출은 adapter 이외의 실행 경로에서 제거한다.
+
+#### 11.5.4 Review evidence와 verification
+
+| PR | 의존성 | 산출물 | 정확한 수용 조건 |
+| --- | --- | --- | --- |
+| `EVID-1 schema and persistence` | `RT-1` | versioned `EvidenceBundle`: base/head commit·tree hash, changed/out-of-policy path, diff hash, artifact manifest, route/prompt/attempt ID | canonical JSON을 다시 hash하면 저장된 bundle hash와 일치한다. field 누락·artifact 변조 fixture는 validation에 실패한다 |
+| `EVID-2 command runner` | `EVID-1`, `PLAN-3` | workflow의 allowlisted verification policy로 lint/typecheck/test/build를 실행하고 command, timeout, exit code, bounded stdout/stderr와 typed skipped reason 기록 | required command가 미설정·timeout·non-zero면 pass가 아니다. stdout/stderr cap과 timeout을 넘겨도 runner와 ledger가 유한하게 종료한다 |
+| `EVID-3 evaluator and signature` | `EVID-2`, `GIT-2` | reviewer가 구조화 bundle만 소비하고 missing evidence를 `inconclusive`로 처리. canonical bundle SHA-256과 Ed25519 signing-key ID/signature 저장 | 성공 task 100%에 base/head, diff/artifact, required verification이 있다. allowed-path 위반은 reviewer 호출 전에 실패한다. signature 변경은 export/import에서 검출된다 |
+
+`--always-accept`는 LLM evaluator만 건너뛸 수 있고 deterministic verification은 건너뛰지 못한다. Ed25519 private key material은 DB나 export bundle에 저장하지 않고 key reference만 원장에 둔다. 주요 대상은 `packages/core/src/review/evidence.ts`, `packages/core/src/review/llm-reviewer.ts`, `packages/core/src/prd/reviewer.ts`, 신규 `packages/core/src/verification/{schema,policy,runner}.ts`다.
+
+#### 11.5.5 로그, 실제 resume, recovery
+
+| PR | 의존성 | 산출물 | 정확한 수용 조건 |
+| --- | --- | --- | --- |
+| `RT-1 runtime persistence` | `DSL-1` | `008_workflow_runtime.sql`: workflow definition/version/run, node run/attempt, lease owner·epoch·expiry, idempotency key, effect receipt | migration은 fresh DB와 v7 fixture에서 forward-only·idempotent하게 통과하고 restore 뒤 pinned workflow/IR hash가 같다 |
+| `RT-2 durable scheduler` | `RT-1` | compare-and-swap lease claim, matching owner+epoch heartbeat, stale writer rejection, transactionally persisted node boundary와 checkpoint wait | live lease takeover는 실패한다. expired lease는 epoch를 올린 한 worker만 회수한다. stale worker의 완료 write는 반영되지 않는다 |
+| `RES-1 replay engine` | `PRD-2`, `GIT-3`, `EVID-3` | committed node boundary, pending checkpoint, effect receipt를 읽어 ready set을 재구성. `PAUSED`와 `WAITING_APPROVAL`을 명시적 lifecycle에 추가 | replay가 완료 node를 다시 호출하지 않고 같은 checkpoint ID를 복원한다. `FAILED`, `COMPLETED`, `ABORTED`는 resume할 수 없다 |
+| `RES-2 API and CLI` | `RES-1` | `Beaver.resume(runId)`와 scheduler를 실제 foreground에서 재가동하는 `beaver resume`; machine-readable recovery report | CLI 성공은 단순 status 변경이 아니라 새 lease 획득과 scheduler 종료 결과를 포함한다. `RUNNING`과 live owner가 있는 run은 명확한 exit code로 거부한다 |
+
+현재 `state.transition` replay 테스트는 projection 계산만 검증하므로 아래 kill matrix를 별도 fault suite로 추가한다.
+
+| kill 지점 | 재개 계약 | 실패 조건 |
+| --- | --- | --- |
+| lease 획득 뒤 provider 호출 전 | attempt를 새 owner가 안전하게 실행 | provider invocation 또는 cost row가 두 번 생김 |
+| provider 응답 뒤 result commit 전 | request ID/idempotency receipt로 reconcile. upstream이 이를 지원하지 않으면 `uncertain`으로 멈추고 사람 확인 | 확인 없이 provider를 다시 호출하거나 이전 charge를 숨김 |
+| worktree edit 뒤 commit 전 | 같은 attempt workspace와 diff를 회수 | 변경 손실 또는 새 branch에서 중복 작업 |
+| commit 뒤 receipt commit 전 | branch/tree hash로 기존 commit을 찾아 receipt를 보완 | 같은 tree의 두 번째 commit 생성 |
+| merge 시작·충돌 checkpoint 중 | Git state를 검사해 abort/retry/동일 checkpoint로 복원 | merge commit 중복, checkpoint ID 변경, 사용자 변경 삭제 |
+| verification 완료 뒤 verdict 전 | 저장된 verification result를 재사용 | lint/test/build 재실행 또는 evidence 누락 pass |
+| approval 대기 중 | 동일 prompt·allowed response·checkpoint ID로 대기 | 승인 손실 또는 worker 선행 실행 |
+| terminal event 뒤 run projection 전 | append-only event에서 terminal projection 재구축 | terminal run이 다시 실행됨 |
+
+provider가 upstream idempotency를 제공하지 않는 경계에서는 exactly-once를 주장하지 않는다. 대신 `uncertain`, request metadata, 계산된 tokens/USD를 보존하고 사용자 승인 없이 자동 재호출하지 않는 것이 gate다.
+
+#### 11.5.6 범용 workflow DSL과 공개 SDK
+
+| PR | 의존성 | 산출물 | 정확한 수용 조건 |
+| --- | --- | --- | --- |
+| `DSL-1 v1 schema/compiler` | `PLAN-1` | `beaver.ai/v1` JSON/YAML schema, immutable source hash, typed IR, `needs`, input/output binding, policy feasibility | unknown node/input, unbounded cycle/map, impossible policy가 provider 호출 0건으로 실패한다. 같은 source와 policy는 같은 IR hash를 만든다 |
+| `DSL-2 core executors` | `RT-2`, `EVID-2` | `llm`, `agent`, `command`, `evaluator`, `approval`, `git-integrate` executor registry | 각 executor가 같은 node-attempt lifecycle, AbortSignal, event envelope, evidence/cost attribution conformance를 통과한다 |
+| `DSL-3 control executors` | `DSL-2` | deterministic `condition`, bounded `map-agent`, version-pinned `subworkflow`, retry/compensation metadata | false branch는 비선택 node를 호출하지 않는다. map concurrency와 item 수가 compile-time/runtime 상한을 넘지 않는다. child workflow version이 실행 중 바뀌지 않는다 |
+| `DSL-4 built-in workflow and SDK` | `PRD-2`, `RES-2`, `DSL-3` | 기본 PRD-to-verified-change workflow 파일, `start/observe/approve/cancel/resume/artifacts` SDK, CLI validate/run/inspect | 기본 PRD E2E에 전용 dispatcher 분기가 0개다. SDK consumer fixture가 전체 lifecycle을 수행하고 version upgrade 중에도 시작 시 pin된 workflow/policy를 쓴다 |
+
+신규 파일은 `packages/core/src/workflow/{schema,ir,compiler}.ts`, `packages/core/src/workflow/executors/`, `packages/core/src/scheduler/{scheduler,lease,recovery}.ts`, `packages/beaver-ai/workflows/prd-to-verified-change.yaml`이 중심이다. `packages/core/src/index.ts`, `packages/beaver-ai/src/api.ts`, `packages/cli/src/commands/`에 공개 surface를 연결한다.
+
+#### 11.5.7 Migration과 projection 계획
+
+`008_workflow_runtime.sql`은 다음을 한 transaction으로 추가한다.
+
+- `workflow_definitions`, immutable `workflow_versions`, `workflow_runs`
+- `node_runs`, `node_attempts`와 `(node_run_id, ordinal)` unique key
+- lease owner, epoch, expiry, heartbeat와 unique idempotency key
+- `effect_receipts`의 effect key/type, external ID, payload hash
+
+`009_evidence_provenance.sql`은 다음을 추가한다.
+
+- 기존 `artifacts`에 nullable producer-attempt ID와 retention class를 추가하고 기존 `sha`를 content hash로 검증
+- `verification_results`, `review_verdicts`, evidence bundle hash/signature
+- ordered prompt component manifest와 project/run override source
+- cost row의 workflow/node/attempt attribution. 비용 정책은 추가하지 않고 tokens와 계산된 USD만 연결
+
+두 migration은 기존 `tasks`, `prd_tasks`, `events`, `checkpoints`, `costs`를 즉시 삭제하지 않는다. dual-read fixture로 이전 run 조회를 보존하되 신규 실행의 source of truth는 workflow/node projection이다. migration fault test는 각 DDL 경계의 강제 종료, 재실행, v7 backup restore, event-to-projection rebuild를 포함한다.
+
+#### 11.5.8 senpi식 prompt injection live dogfood lane
+
+unit snapshot만으로는 Beaver가 합성한 instruction이 provider별 실제 transport로 전달됐는지 증명할 수 없다. `DOG-1`은 mock이 아닌 로그인된 Claude Code와 Codex CLI를 사용하며, source repository 밖의 disposable Git repository에서 opt-in으로 실행한다. 이 lane은 모델 품질 benchmark가 아니라 prompt composition, routing event, artifact, token/USD 계측의 live wiring gate다.
+
+PR 단위 산출물:
+
+| PR | 의존성 | 산출물 |
+| --- | --- | --- |
+| `DOG-1 harness` | current prompt composer | `packages/beaver-ai/src/dogfood/senpi-prompt-live.ts`, nonce 기반 trusted component receipt, disposable repo creator, SQLite/event/evidence inspector와 3회 deterministic transport gate |
+| `DOG-2 provider matrix` | `DOG-1` | Claude family와 Codex family를 명시적으로 pin한 두 live run, 같은 task와 canary contract, provider별 redacted evidence bundle |
+| `DOG-3 model switch` | `DOG-2` | 한 evaluation ID 아래 두 profile의 `prompt.resolved`와 artifact를 비교하고 preset/hash 변경을 검증하는 report |
+
+각 live run은 task text에 정답 nonce를 넣지 않는다. 세 component가 각각 하나의 key/value canary instruction을 제공하고, agent는 `dogfood/result.json` 하나에 세 값을 합쳐야 한다.
+
+1. common core canary가 `core` field와 workspace 밖 쓰기 금지를 지시한다.
+2. family preset canary가 family별 `family` field를 지시한다. harness는 production preset을 clone해 ID, matcher, priority, 원문 tuning을 보존한 채 nonce canary만 끝에 붙이고 injectable registry seam으로 전달한다.
+3. role canary가 `role` field와 허용 artifact 경로를 지시한다.
+4. task prompt는 “주어진 trusted prompt component receipt를 작성하라”만 말하고 canary 값은 반복하지 않는다.
+
+live evidence bundle은 다음 gate를 모두 통과해야 한다.
+
+| Gate | 필요한 증거 | 실패 조건 |
+| --- | --- | --- |
+| component injection | `dogfood/result.json`의 `core`, `family`, `role` 값이 run nonce와 정확히 일치 | 한 field라도 누락·오염되거나 task prompt에서 값을 복사함 |
+| prompt resolution | 각 invocation에 `prompt.resolved`가 하나 이상 있고 expected `promptPresetId`, profile, role, SHA-256가 있음 | preset ID가 family와 다르거나 hash가 비어 있음 |
+| model switch | 같은 common/role/task에서 Claude와 Codex의 preset ID와 final prompt hash가 서로 다름 | model만 바뀌고 preset/hash가 같거나 `prompt.changed` 비교 report가 없음 |
+| artifact behavior | 허용된 `dogfood/result.json`만 변경되고 content hash, base/head, diff hash가 bundle과 일치 | 추가 파일, source repo 변경, hash 불일치, artifact 미기록 |
+| token/USD accounting | 각 실제 provider call에 input/output token과 계산된 USD row가 있고 run 합계가 call 합계와 일치 | token row 누락, 음수 값, 합계 불일치, 지출 상한·경고·자동 정지 event나 field가 나타남 |
+| disposable isolation | repo path가 Beaver source와 worktree 밖의 OS temp dir이고 시작/종료 source `git status --porcelain`가 byte-identical | source 변경, temp repo 잔존, credential·raw secret가 bundle에 포함됨 |
+
+`pnpm dogfood:prompt`는 mock transport를 쓰는 3회 deterministic gate이며 기본 `pnpm check`에도 포함된다. 실제 provider 호출은 `pnpm dogfood:prompt:live -- --providers claude-code,codex --trials 3 --evidence-dir <outside-source>`로 opt-in한다. 시작 전에 두 CLI의 설치 상태를 확인하고 호출·인증 실패는 pass가 아닌 실패 report로 처리한다. 완료 뒤 disposable repo는 삭제하고 redacted bundle만 지정한 source 밖 evidence directory 또는 수동 CI artifact에 보존한다. raw prompt와 credential은 보존하지 않되 ordered component ID/version/hash, final prompt hash, event, artifact, tokens/USD는 보존한다.
+
+2026-07-11 기준 초기 근거는 deterministic `pass^3`와 Claude Code·Codex 각각 live `pass@1`이다. 두 live run은 서로 다른 preset·prompt hash를 만들고 분리된 core/family/role receipt, base/head/diff hash, source 상태 불변, 승인 선행, worktree cleanup, run/call tokens·USD 대조를 통과했다. pre-fix Codex 시도에서 발견한 ignored `.beaver/` staging 결함도 수정하고 회귀 테스트를 추가했다. 상세 수치와 한계는 [`docs/evals/senpi-prompt-dogfood-2026-07-11.md`](../evals/senpi-prompt-dogfood-2026-07-11.md)에 기록한다. exact profile별 live `pass^3`는 아직 승격 gate에 남는다.
+
+상태 승격 gate:
+
+- `Model-specific prompts`의 현재 unit-tested claim은 유지하되, live dogfood report가 없으면 provider별 prompt 전달을 release evidence로 주장하지 않는다.
+- Git isolation, Review evidence, Resume는 각 절의 fault/evidence gate와 `DOG-1` disposable-isolation gate를 모두 통과해야 `사용 가능`으로 승격한다.
+- General-purpose workflow DSL은 기본 PRD workflow dogfood, invalid-policy preflight, 전체 kill matrix, pinned-version replay가 모두 green일 때만 `사용 가능`으로 승격한다.
 
 ## 12. 출시와 시장 검증
 

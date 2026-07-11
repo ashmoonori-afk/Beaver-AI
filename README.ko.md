@@ -37,7 +37,7 @@ Beaver AI는 여러 LLM 코딩 에이전트가 하나의 Git 저장소에서 협
 | 실행 제어            | 사용 가능 | 결정적 상태 머신, 작업 원장, 작업 의존성, 제한된 재시도, 최종 승인, Ctrl-C 중단                                                                     |
 | 공급자 연결          | 사용 가능 | Claude Code CLI와 Codex CLI 어댑터, 현재 item/turn JSONL 출력 형식 처리                                                                             |
 | LLM 보조 모델 라우팅 | 사용 가능 | 카탈로그 안에서 오케스트레이터와 6개 역할의 모델을 추천하고 명시적인 `model-route-approval`을 거침. 승인 라우트가 작업 힌트보다 우선                |
-| 모델별 프롬프트      | 사용 가능 | senpi 방식의 공통 코어, 모델 계열별 튜닝, 역할 프롬프트 합성. `prompt.resolved`와 SHA-256 해시 기록                                                 |
+| 모델별 프롬프트      | 사용 가능 | senpi를 참고한 실행 core·계열 preset 해석에 Beaver 정책·역할 합성을 추가. 구성요소 해시, 전달 방식, 최종 SHA-256 기록                               |
 | Git 격리             | 부분 구현 | Plan·PRD 모두 작업별 worktree를 사용하고 실제 diff를 수집하며, 성공 시 자동 커밋·병합. 공통 스케줄러 통합은 남음                                    |
 | 체크포인트           | 사용 가능 | TTY에서 같은 터미널 입력, SQLite 영속 저장, 모델 라우트 승인, 별도 `checkpoints`/`answer` 명령                                                      |
 | 로그                 | 사용 가능 | 추가 전용 이벤트 ID 커서 기반 `logs --follow`. 실행 종료 뒤 남은 이벤트까지 출력하고 종료                                                           |
@@ -47,6 +47,21 @@ Beaver AI는 여러 LLM 코딩 에이전트가 하나의 Git 저장소에서 협
 | 범용 워크플로우 DSL  | 계획      | 버전 고정 그래프, 노드별 시도 기록, 영속 스케줄러 재개, 조건 분기, 상한이 있는 맵 실행                                                              |
 
 문서에서 **계획**으로 표시된 항목은 구현이 완료되었다는 의미가 아닙니다.
+
+프롬프트 전달은 Beaver-on-Beaver 결정적 평가 3회와 Claude Code·Codex 실모델 각 1회로 검증했습니다. 결과는 [2026-07-11 senpi식 프롬프트 도그푸딩 보고서](./docs/evals/senpi-prompt-dogfood-2026-07-11.md)에서 확인할 수 있습니다. 현재 근거는 내장 공급자 전달 경로를 다루며, 동적 도구·문맥 주입과 정확한 모델 버전별 preset은 로드맵에 남아 있습니다.
+
+### 미완료 영역 구현 경로
+
+위 상태 표시는 각 승격 기준을 충족할 때까지 바꾸지 않습니다. 구현은 versioned workflow IR compile, node attempt 영속화, Plan·PRD 실행 통합, 검증 근거 연결, scheduler replay, 전체 DSL 공개 순서로 진행합니다.
+
+| 순서 | 영역                | 구체적 산출물                                                                                     | **사용 가능** 승격 기준                                                                                             |
+| ---- | ------------------- | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| 1    | 범용 워크플로우 DSL | versioned schema/compiler, typed reference, capability feasibility, 불변 workflow version·IR hash | 잘못된 graph와 불가능한 정책이 worker 호출 전에 실패하고, 기본 PRD 흐름이 pin된 공개 workflow로 실행됨              |
+| 2    | Git 격리            | Plan·PRD 공통 node-attempt scheduler, 단일 worktree/integration 계약, 실패 attempt artifact 보존  | 두 흐름이 같은 attempt engine을 사용하고 결정적 병합, 충돌 복구, cleanup, 통합 후 검증 테스트를 모두 통과함         |
+| 3    | 검토 근거           | base/head·diff hash, allowed-path 검사, bounded lint/test/build 결과, artifact manifest와 서명    | 모든 성공 task에 필수 근거가 있고 누락·변조된 근거가 pass하지 않으며, 통합 후 검증 실패가 task를 실패시킴           |
+| 4    | 재개                | 영속 node 상태, lease, heartbeat, idempotency/effect receipt, checkpoint 복원과 실제 replay       | 모든 node 경계 kill test가 commit/tool effect 중복이나 승인 손실 없이 재개되고, 살아 있는 lease의 takeover가 거부됨 |
+
+PR 단위 백로그, migration, kill/replay matrix, senpi식 prompt 도그푸딩 gate는 [엔진 기획서](./docs/product/multi-llm-workflow-engine-plan.md#115-current-status-completion-backlog)에 정의되어 있습니다.
 
 ## 빠른 시작
 
@@ -254,18 +269,19 @@ TTY의 같은 터미널 프롬프트에는 `approve`, `reject`, `comment 설명`
 
 senpi의 모델 프리셋 구조를 참고한 프롬프트 합성기도 현재 호출 경로에 연결되어 있습니다.
 
-1. 안정적인 Beaver 공통 실행 코어를 사용합니다.
-2. 모델 계열에 맞는 짧은 `tuningSection`을 더합니다.
-3. 예외 프리셋만 `corePrompt`를 교체할 수 있습니다.
-4. planner, coder, reviewer 등의 역할 프롬프트를 합성합니다.
-5. 프리셋은 명시적 값 → 프로필 메타데이터 → 계열·모델 매칭 규칙 순으로 확정합니다.
-6. 최종 시스템 프롬프트의 프리셋, 코어 재정의 여부, SHA-256 해시를 `prompt.resolved`에 기록합니다.
+1. 버전이 있는 교체 불가능 Beaver 정책 envelope를 항상 첫 컴포넌트로 사용합니다.
+2. 공통 실행 core를 더하며, 예외 preset은 이 core만 교체할 수 있고 정책 envelope는 교체할 수 없습니다.
+3. 모델 계열의 짧은 `tuningSection`과 선택된 역할 contract를 순서대로 더합니다.
+4. preset은 명시적 값 → 프로필 metadata → 계열·모델 matcher 순으로 확정합니다.
+5. 모든 invocation과 retry에서 합성을 다시 계산합니다.
+6. 원문을 포함하지 않는 구성요소 순서·버전·개별 해시 manifest를 기록합니다.
+7. Beaver가 합성한 최종 SHA-256과 해시 범위를 기록합니다. Claude Code는 `system-append`, Codex는 `user-prefix`로 전달합니다.
 
 ### 아직 남은 범위
 
 - 현재 내장 카탈로그는 Claude Code와 Codex 프로필에 집중되어 있습니다. 원격 모델 계열 3개와 로컬·OpenAI 호환 엔드포인트 적합성 검증은 계획 단계입니다.
 - 기능, 데이터 소재지, 문맥 적합성, 관측 품질, 예상 비용을 이용한 적격성 필터와 점수 기반 정책은 아직 범용화되지 않았습니다.
-- 변경 불가능한 카탈로그·정책 스냅샷, 전체 프롬프트 구성요소 명세, 암호화 프롬프트 스냅샷, `prompt.changed` 이벤트는 계획 단계입니다.
+- 변경 불가능한 카탈로그·정책 스냅샷, 암호화 프롬프트 스냅샷, 프로젝트·조직 override, `prompt.changed` 이벤트는 계획 단계입니다.
 - 공급자 요청 ID를 이용한 확정 사용량·비용 대조는 더 보강해야 합니다.
 
 상세 수용 조건은 [제품 기획서의 모델 레지스트리와 결정적 라우팅](./docs/product/multi-llm-workflow-engine-plan.md#7-모델-레지스트리와-결정적-라우팅)을 참고하세요.

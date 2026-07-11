@@ -37,7 +37,7 @@ This repository is transitioning into a multi-LLM workflow engine. Interpret fea
 | Execution control            | Available             | Deterministic state machine, task ledger, task dependencies, bounded retries, final approval, Ctrl-C abort                                                        |
 | Provider connections         | Available             | Claude Code CLI and Codex CLI adapters, including their current item/turn JSONL output forms                                                                      |
 | LLM-assisted model routing   | Available             | Catalog-bound recommendation for the orchestrator and six roles, followed by an explicit `model-route-approval`; approved routes override task hints              |
-| Model-specific prompts       | Available             | senpi-style shared core + model-family tuning + role prompt composition, recording `prompt.resolved` and a SHA-256 hash                                           |
+| Model-specific prompts       | Available             | Senpi-inspired execution-core/family-preset resolution plus Beaver policy/role composition, component hashes, delivery mode, and final SHA-256                    |
 | Git isolation                | Partially implemented | Both Plan and PRD use per-task worktrees, collect the resulting diff, and auto-commit/merge successful changes. Convergence on a shared scheduler remains         |
 | Checkpoints                  | Available             | Same-terminal input on TTY, durable SQLite storage, model-route approval, and separate `checkpoints`/`answer` commands                                            |
 | Logs                         | Available             | `logs --follow` based on an append-only event ID cursor; drains remaining events and exits once a terminal run ends                                               |
@@ -47,6 +47,21 @@ This repository is transitioning into a multi-LLM workflow engine. Interpret fea
 | General-purpose workflow DSL | Planned               | Version-pinned graph, node attempts, durable scheduler resume, conditionals, bounded map                                                                          |
 
 Items marked **Planned** in the docs do not mean the implementation is complete.
+
+Prompt delivery is covered by a three-trial deterministic Beaver-on-Beaver gate and one live Claude Code plus one live Codex trial. See the [2026-07-11 senpi-style prompt dogfood report](./docs/evals/senpi-prompt-dogfood-2026-07-11.md). This evidence covers the built-in provider transports; dynamic tool/context injection and exact-version presets remain roadmap work.
+
+### Delivery path for incomplete areas
+
+The status labels above remain unchanged until the corresponding promotion gate is met. Work proceeds in dependency order: compile a versioned workflow IR, persist node attempts, converge Plan and PRD execution, attach verification evidence, enable scheduler replay, then expose the complete DSL.
+
+| Order | Area                         | Concrete deliverables                                                                                            | Promotion gate to **Available**                                                                                                     |
+| ----- | ---------------------------- | ---------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| 1     | General-purpose workflow DSL | Versioned schema/compiler, typed references, capability feasibility, immutable workflow version and IR hash      | Invalid graphs and impossible policies fail before a worker call; the built-in PRD flow runs from a pinned public workflow          |
+| 2     | Git isolation                | Shared Plan/PRD node-attempt scheduler, one worktree/integration contract, failed-attempt artifact preservation  | Plan and PRD use the same attempt engine; deterministic merge, conflict recovery, cleanup, and post-integration checks all pass     |
+| 3     | Review evidence              | Base/head and diff hashes, allowed-path checks, bounded lint/test/build results, artifact manifest and signature | Every successful task has required evidence; missing or altered evidence cannot pass, and a failed post-merge verification fails it |
+| 4     | Resume                       | Durable node states, leases, heartbeats, idempotency/effect receipts, checkpoint restoration and real replay     | Kill tests at every node boundary resume without a duplicate commit/tool effect or lost approval, and live leases reject takeover   |
+
+The PR-sized backlog, migration plan, kill/replay matrix, and senpi-style prompt dogfood gate are specified in the [engine plan](./docs/product/multi-llm-workflow-engine-plan.md#115-current-status-completion-backlog).
 
 ## Quick start
 
@@ -254,18 +269,19 @@ A provider-only `--provider` or headless selector constrains the advisor's candi
 
 A prompt composer modeled on senpi's model preset structure is also wired into the current call path.
 
-1. Uses a stable Beaver common execution core.
-2. Adds a small `tuningSection` for the model family.
-3. Only exception presets may replace the `corePrompt`.
-4. Composes role prompts for planner, coder, reviewer, and others.
-5. Presets resolve in order: explicit value → profile metadata → family/model matcher.
-6. Records the final system prompt's preset, whether the core was overridden, and a SHA-256 hash in `prompt.resolved`.
+1. Always begins with a versioned, non-overridable Beaver policy envelope.
+2. Adds the shared execution core; an exception preset may replace this core but cannot replace the policy envelope.
+3. Adds a small `tuningSection` for the model family, followed by the selected role contract.
+4. Resolves presets in order: explicit value → profile metadata → family/model matcher.
+5. Recomputes the composition for every invocation and retry.
+6. Records an ordered component manifest with per-component hashes and no raw prompt bodies.
+7. Records the final Beaver-composed SHA-256 and its scope. Claude Code uses `system-append`; Codex uses `user-prefix`.
 
 ### Remaining scope
 
 - The current built-in catalog focuses on Claude Code and Codex profiles. Three remote model families and local/OpenAI-compatible endpoint conformance are planned.
 - Eligibility filtering and score-based policy using capability, data residency, context fit, observed quality, and expected cost are not yet generalized.
-- An immutable catalog/policy snapshot, a full prompt-component manifest, encrypted prompt snapshots, and a `prompt.changed` event are planned.
+- An immutable catalog/policy snapshot, encrypted prompt snapshots, project/organization overrides, and a `prompt.changed` event are planned.
 - Provider-request-ID-based authoritative usage and cost reconciliation need further hardening.
 
 For detailed acceptance criteria, see [Model Registry and Deterministic Routing in the product plan](./docs/product/multi-llm-workflow-engine-plan.md#7-모델-레지스트리와-결정적-라우팅) (Korean).
