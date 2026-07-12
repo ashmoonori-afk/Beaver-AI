@@ -339,6 +339,193 @@ export interface CancellationRequestReceipt {
   readonly idempotentReplay: boolean;
 }
 
+export type CancellationSettlementDisposition = 'WAITING' | 'SETTLED' | 'UNCERTAIN';
+
+export interface CancellationSettlementBlocker {
+  readonly kind:
+    | 'attempt-lease'
+    | 'provider-invocation'
+    | 'effect'
+    | 'hook-session'
+    | 'workspace'
+    | 'capability-lease'
+    | 'node';
+  readonly id: string;
+  readonly attemptId: string | null;
+  readonly status: string;
+  readonly reasonCode: string;
+}
+
+export interface CancellationSettlementReceipt {
+  readonly schemaVersion: 'beaver.cancellation-settlement/v1';
+  readonly runId: string;
+  readonly disposition: CancellationSettlementDisposition;
+  readonly cancelledAttemptIds: readonly string[];
+  readonly uncertainAttemptIds: readonly string[];
+  readonly cancelledNodeRunIds: readonly string[];
+  readonly uncertainNodeRunIds: readonly string[];
+  readonly cancelledCheckpointIds: readonly string[];
+  readonly settledCapabilityLeaseIds: readonly string[];
+  readonly settledHookSessionIds: readonly string[];
+  /** Exact final settlement event appended inside the fenced transaction, if any. */
+  readonly lastSettlementEventId: number | null;
+  readonly blockers: readonly CancellationSettlementBlocker[];
+  readonly nextWakeAt: string | null;
+  /** Cancellation settlement may inspect old receipts, but never recall a provider. */
+  readonly providerRecallAllowed: false;
+  /** A PREPARED/UNCERTAIN effect is disposition evidence, never retry authority. */
+  readonly originalEffectReexecutionCount: 0;
+}
+
+interface CancellationAttemptRow {
+  readonly id: string;
+  readonly node_run_id: string;
+  readonly node_key: string;
+  readonly ordinal: number;
+  readonly status: string;
+  readonly lease_owner: string | null;
+  readonly lease_epoch: number;
+  readonly lease_expires_at: string | null;
+}
+
+interface CancellationNodeRow {
+  readonly id: string;
+  readonly node_key: string;
+  readonly status: string;
+}
+
+interface CancellationCheckpointRow {
+  readonly id: string;
+  readonly kind: string;
+  readonly owner_kind: 'run' | 'node' | 'effect';
+  readonly owner_id: string;
+  readonly node_run_id: string | null;
+  readonly generation: number;
+  readonly payload_digest: string;
+}
+
+interface CancellationExternalRow {
+  readonly kind: CancellationSettlementBlocker['kind'];
+  readonly id: string;
+  readonly attempt_id: string | null;
+  readonly status: string;
+}
+
+/**
+ * Converge cancellation-owned, ledger-only resources under the current run
+ * fence. A live attempt remains authoritative until its committed deadline.
+ * Once that deadline has elapsed, an attempt is CANCELLED only when the ledger
+ * proves it has no provider/effect/hook/workspace boundary at all. Any such
+ * boundary is classified UNCERTAIN; this function never calls a provider,
+ * effect sink, workspace adapter, or executor.
+ */
+export function convergeCancellationSettlement(
+  db: Db,
+  input: { readonly lease: RunLease; readonly now: string },
+): CancellationSettlementReceipt {
+  const now = normalizeTimestamp(input.lease.runId, input.now, 'now');
+  return withRunLeaseFence(db, { lease: input.lease, now }, (transaction) => {
+    const run = requireRuntimeIdentity(transaction, input.lease.runId);
+    if (run.status !== 'CANCEL_REQUESTED') {
+      throw recoveryError(
+        'RECOVERY_STATE_CHANGED',
+        run.id,
+        'cancellation settlement requires CANCEL_REQUESTED exactly',
+        { status: run.status },
+      );
+    }
+
+    const cancellationEventId = requireCancellationEvent(transaction, run);
+    const cancelledCheckpoints = cancelOpenCheckpoints(transaction, run, now, cancellationEventId);
+    const settledCapabilityLeaseIds = settleCancellationCapabilities(transaction, run.id, now);
+    const settledHookSessionIds = settleClockOrSupersededHookSessions(transaction, run.id, now);
+    const cancelledAttemptIds: string[] = [];
+    const uncertainAttemptIds: string[] = [];
+    const attemptEventIds = new Map<string, number>();
+
+    const attempts = readCancellationAttempts(transaction, run.id);
+    for (const attempt of attempts) {
+      if (isLiveCancellationAttempt(attempt, now)) continue;
+      const invalidLease = !isSafelyUnownedOrExpiredAttempt(attempt, now);
+      const external = readAttemptExternalRows(transaction, attempt.id);
+      const uncertain = invalidLease || external.length > 0;
+      const event = appendCancellationAttemptEvent(transaction, {
+        run,
+        attempt,
+        now,
+        status: uncertain ? 'UNCERTAIN' : 'CANCELLED',
+        causationEventId: cancellationEventId,
+      });
+      attemptEventIds.set(attempt.id, event.id);
+      if (uncertain) uncertainAttemptIds.push(attempt.id);
+      else cancelledAttemptIds.push(attempt.id);
+    }
+
+    // A terminal attempt/provider can now prove RECOVERY_SUPERSESSION for a
+    // hook session even when its wall-clock deadline has not elapsed.
+    settledHookSessionIds.push(
+      ...settleClockOrSupersededHookSessions(transaction, run.id, now).filter(
+        (id) => !settledHookSessionIds.includes(id),
+      ),
+    );
+
+    const cancelledNodeRunIds: string[] = [];
+    const uncertainNodeRunIds: string[] = [];
+    const nodeEventIds: number[] = [];
+    for (const node of readCancellationNodes(transaction, run.id)) {
+      if (nodeHasLiveAttempt(transaction, node.id, now)) continue;
+      const uncertain =
+        nodeHasUncertainAttempt(transaction, node.id) ||
+        readNodeExternalRows(transaction, node.id).length > 0;
+      const cause = readLatestAttemptEventId(transaction, node.id, attemptEventIds);
+      const nodeEvent = appendCancellationNodeEvent(transaction, {
+        run,
+        node,
+        now,
+        status: uncertain ? 'UNCERTAIN' : 'CANCELLED',
+        causationEventId: cause ?? cancellationEventId,
+      });
+      nodeEventIds.push(nodeEvent.id);
+      if (uncertain) uncertainNodeRunIds.push(node.id);
+      else cancelledNodeRunIds.push(node.id);
+    }
+
+    const blockers = readCancellationSettlementBlockers(transaction, run.id, now);
+    const liveAttemptRows = readLiveCancellationAttempts(transaction, run.id, now);
+    const disposition: CancellationSettlementDisposition =
+      liveAttemptRows.length > 0 ? 'WAITING' : blockers.length > 0 ? 'UNCERTAIN' : 'SETTLED';
+    const nextWakeAt =
+      disposition === 'WAITING'
+        ? (liveAttemptRows
+            .map((row) => row.lease_expires_at)
+            .filter((value): value is string => value !== null)
+            .map((value) => normalizeStoredTimestamp(run.id, value))
+            .sort()[0] ?? null)
+        : null;
+
+    return deepFreeze({
+      schemaVersion: 'beaver.cancellation-settlement/v1' as const,
+      runId: run.id,
+      disposition,
+      cancelledAttemptIds: cancelledAttemptIds.sort(),
+      uncertainAttemptIds: uncertainAttemptIds.sort(),
+      cancelledNodeRunIds: cancelledNodeRunIds.sort(),
+      uncertainNodeRunIds: uncertainNodeRunIds.sort(),
+      cancelledCheckpointIds: cancelledCheckpoints.ids.sort(),
+      settledCapabilityLeaseIds: settledCapabilityLeaseIds.sort(),
+      settledHookSessionIds: settledHookSessionIds.sort(),
+      lastSettlementEventId:
+        [...cancelledCheckpoints.eventIds, ...attemptEventIds.values(), ...nodeEventIds].sort(
+          (left, right) => right - left,
+        )[0] ?? null,
+      blockers,
+      nextWakeAt,
+      providerRecallAllowed: false as const,
+      originalEffectReexecutionCount: 0 as const,
+    });
+  });
+}
+
 /** Commit the cancellation marker, typed fact, and run projection together. */
 export function requestCancellation(
   db: Db,
@@ -499,7 +686,7 @@ export interface UncertainInvocation {
   readonly invocationId: string;
   readonly nodeRunId: string;
   readonly attemptId: string;
-  readonly status: 'UNCERTAIN';
+  readonly status: 'PREPARED' | 'RUNNING' | 'UNCERTAIN';
   readonly providerRequestId: string | null;
   readonly resultDigest: string | null;
 }
@@ -559,6 +746,18 @@ export function finalizeCancellationRecovery(
     );
   }
   const now = normalizeTimestamp(session.runId, input.now, 'now');
+  const settlement = convergeCancellationSettlement(db, { lease: session.lease, now });
+  if (settlement.disposition === 'WAITING') {
+    throw recoveryError(
+      'RECOVERY_RECONCILIATION_INCOMPLETE',
+      session.runId,
+      'cancellation recovery is waiting for a live attempt lease',
+      {
+        blockerCount: settlement.blockers.length,
+        blockerDigest: sha256Id(canonicalJson(settlement.blockers)),
+      },
+    );
+  }
   return withRunLeaseFence(db, { lease: session.lease, now }, (transaction) => {
     const run = requireRuntimeIdentity(transaction, session.runId);
     if (run.status !== 'CANCEL_REQUESTED') {
@@ -568,6 +767,29 @@ export function finalizeCancellationRecovery(
         'cancellation recovery can close CANCEL_REQUESTED only',
         { status: run.status },
       );
+    }
+    if (settlement.disposition === 'UNCERTAIN') {
+      const unresolvedEffects = readUncertainEffects(transaction, session.runId);
+      const unresolvedInvocations = readUncertainInvocations(transaction, session.runId);
+      const event = appendRunStateChanged(
+        transaction,
+        run,
+        session.lease,
+        now,
+        'CANCEL_REQUESTED',
+        'UNCERTAIN',
+        'unresolved-external-boundary',
+      );
+      return deepFreeze({
+        schemaVersion: 'beaver.run-terminal-receipt/v1',
+        runId: session.runId,
+        state: 'UNCERTAIN',
+        eventId: event.id,
+        leaseOwner: session.lease.owner,
+        leaseEpoch: session.lease.epoch,
+        unresolvedEffects,
+        unresolvedInvocations,
+      });
     }
     const incomplete = readCancellationReconciliationBlockers(transaction, session.runId);
     if (incomplete.length > 0) {
@@ -1105,14 +1327,14 @@ function readUncertainInvocations(db: Db, runId: string): UncertainInvocation[] 
     .prepare(
       `SELECT id, node_run_id, attempt_id, status, provider_request_id, result_digest
        FROM provider_invocations
-       WHERE run_id = ? AND status = 'UNCERTAIN'
+       WHERE run_id = ? AND status IN ('PREPARED', 'RUNNING', 'UNCERTAIN')
        ORDER BY id`,
     )
     .all(runId) as Array<{
     id: string;
     node_run_id: string;
     attempt_id: string;
-    status: 'UNCERTAIN';
+    status: 'PREPARED' | 'RUNNING' | 'UNCERTAIN';
     provider_request_id: string | null;
     result_digest: string | null;
   }>;
@@ -1126,12 +1348,704 @@ function readUncertainInvocations(db: Db, runId: string): UncertainInvocation[] 
   }));
 }
 
+function requireCancellationEvent(
+  db: Db,
+  run: RecoveryRunRow & { execution_id: string; workflow_version_id: string; ir_hash: string },
+): number {
+  const events = listWorkflowEventsSince(db, run.id, 0).filter(
+    (event): event is WorkflowEventEnvelope<'run.cancellation.requested'> =>
+      event.type === 'run.cancellation.requested',
+  );
+  if (events.length !== 1) {
+    throw recoveryError(
+      'RECOVERY_STATE_CHANGED',
+      run.id,
+      'CANCEL_REQUESTED requires exactly one durable cancellation fact',
+      { cancellationEventCount: events.length },
+    );
+  }
+  const event = events[0]!;
+  if (run.cancellation_requested_at === null || run.cancellation_requested_by === null) {
+    throw recoveryError(
+      'RECOVERY_STATE_CHANGED',
+      run.id,
+      'cancellation projection is missing its timestamp or actor',
+    );
+  }
+  let actor: TrustedCheckpointActor;
+  try {
+    actor = parseTrustedCheckpointActor(JSON.parse(run.cancellation_requested_by) as unknown);
+  } catch {
+    throw recoveryError(
+      'RECOVERY_STATE_CHANGED',
+      run.id,
+      'cancellation projection actor is not a trusted canonical actor',
+    );
+  }
+  const actorJson = canonicalJson(actor);
+  const actorDigest = sha256Id(`beaver.cancellation-actor/v1\0${actorJson}`);
+  const eventActorDigest = readPayloadString(event, 'actorDigest');
+  const eventReason = readPayloadString(event, 'reason');
+  if (
+    run.cancellation_requested_at !== event.occurredAt ||
+    run.cancellation_requested_by !== actorJson ||
+    run.cancellation_reason !== eventReason ||
+    event.payload.requestedBy !== actor.principalId ||
+    eventActorDigest !== actorDigest
+  ) {
+    throw recoveryError(
+      'RECOVERY_STATE_CHANGED',
+      run.id,
+      'cancellation event and projection do not describe the same request',
+      { cancellationEventId: event.id },
+    );
+  }
+  return event.id;
+}
+
+function cancelOpenCheckpoints(
+  db: Db,
+  run: RecoveryRunRow & { execution_id: string; workflow_version_id: string; ir_hash: string },
+  now: string,
+  cancellationEventId: number,
+): { readonly ids: string[]; readonly eventIds: number[] } {
+  const rows = db
+    .prepare(
+      `SELECT id, kind, owner_kind, owner_id, node_run_id, generation, payload_digest
+       FROM checkpoints
+       WHERE run_id = ? AND runtime_schema_version = 'beaver.runtime/v1'
+         AND lifecycle_state = 'OPEN'
+       ORDER BY generation, id`,
+    )
+    .all(run.id) as unknown as CancellationCheckpointRow[];
+  const eventIds: number[] = [];
+  for (const checkpoint of rows) {
+    const nodeKey =
+      checkpoint.node_run_id === null
+        ? undefined
+        : (
+            db
+              .prepare('SELECT node_key FROM node_runs WHERE id = ?')
+              .get(checkpoint.node_run_id) as { node_key: string } | undefined
+          )?.node_key;
+    if (checkpoint.node_run_id !== null && nodeKey === undefined) {
+      throw recoveryError(
+        'RECOVERY_STATE_CHANGED',
+        run.id,
+        'checkpoint node identity disappeared during cancellation settlement',
+        { checkpointId: checkpoint.id },
+      );
+    }
+    const event = appendWorkflowEvent(
+      db,
+      {
+        specVersion: 'beaver.event/v1',
+        type: 'checkpoint.cancelled',
+        occurredAt: now,
+        executionId: run.execution_id,
+        runId: run.id,
+        workflowVersionId: run.workflow_version_id,
+        irHash: run.ir_hash,
+        ...(checkpoint.node_run_id === null
+          ? {}
+          : {
+              node: {
+                logicalKey: nodeKey!,
+                nodeRunId: checkpoint.node_run_id,
+              },
+            }),
+        correlation: { checkpointId: checkpoint.id, causationEventId: cancellationEventId },
+        source: 'recovery:cancellation-settlement',
+        payload: {
+          checkpointId: checkpoint.id,
+          kind: checkpoint.kind,
+          ownerKind: checkpoint.owner_kind,
+          ownerId: checkpoint.owner_id,
+          generation: checkpoint.generation,
+          payloadDigest: checkpoint.payload_digest,
+        },
+      },
+      {
+        project: (_event, projection) => {
+          const updated = projection
+            .prepare(
+              `UPDATE checkpoints
+               SET status = 'cancelled', lifecycle_state = 'CANCELLED'
+               WHERE id = ? AND run_id = ? AND lifecycle_state = 'OPEN'
+                 AND generation = ? AND payload_digest = ?`,
+            )
+            .run(checkpoint.id, run.id, checkpoint.generation, checkpoint.payload_digest);
+          if (updated.changes !== 1) {
+            throw recoveryError(
+              'RECOVERY_STATE_CHANGED',
+              run.id,
+              'checkpoint cancellation lost its generation CAS',
+              { checkpointId: checkpoint.id },
+            );
+          }
+        },
+      },
+    );
+    eventIds.push(event.id);
+  }
+  return { ids: rows.map((row) => row.id), eventIds };
+}
+
+function settleCancellationCapabilities(db: Db, runId: string, now: string): string[] {
+  const rows = db
+    .prepare(
+      `SELECT capability.id, capability.expires_at,
+              attempt.id AS attempt_id, attempt.status AS attempt_status,
+              attempt.lease_owner, attempt.lease_epoch, attempt.lease_expires_at
+       FROM capability_leases AS capability
+       JOIN node_attempts AS attempt ON attempt.id = capability.attempt_id
+       WHERE capability.run_id = ? AND capability.status = 'ACTIVE'
+       ORDER BY capability.id`,
+    )
+    .all(runId) as Array<{
+    id: string;
+    expires_at: string;
+    attempt_id: string;
+    attempt_status: string;
+    lease_owner: string | null;
+    lease_epoch: number;
+    lease_expires_at: string | null;
+  }>;
+  const settled: string[] = [];
+  for (const row of rows) {
+    if (normalizeStoredTimestamp(runId, row.expires_at) <= now) {
+      const result = db
+        .prepare(
+          `UPDATE capability_leases
+           SET status = 'EXPIRED'
+           WHERE id = ? AND run_id = ? AND status = 'ACTIVE'
+             AND julianday(expires_at) <= julianday(?)`,
+        )
+        .run(row.id, runId, now);
+      if (result.changes !== 1) {
+        throw recoveryError(
+          'RECOVERY_STATE_CHANGED',
+          runId,
+          'capability expiry lost its status CAS',
+          { capabilityLeaseId: row.id },
+        );
+      }
+      settled.push(row.id);
+      continue;
+    }
+    const attempt: CancellationAttemptRow = {
+      id: row.attempt_id,
+      node_run_id: '',
+      node_key: '',
+      ordinal: 0,
+      status: row.attempt_status,
+      lease_owner: row.lease_owner,
+      lease_epoch: row.lease_epoch,
+      lease_expires_at: row.lease_expires_at,
+    };
+    if (!isSafelyUnownedOrExpiredAttempt(attempt, now)) continue;
+    const result = db
+      .prepare(
+        `UPDATE capability_leases
+         SET status = 'REVOKED', revoked_at = ?, revoke_reason = 'run-cancellation'
+         WHERE id = ? AND run_id = ? AND status = 'ACTIVE'`,
+      )
+      .run(now, row.id, runId);
+    if (result.changes !== 1) {
+      throw recoveryError(
+        'RECOVERY_STATE_CHANGED',
+        runId,
+        'capability revocation lost its status CAS',
+        { capabilityLeaseId: row.id },
+      );
+    }
+    settled.push(row.id);
+  }
+  return settled;
+}
+
+function settleClockOrSupersededHookSessions(db: Db, runId: string, now: string): string[] {
+  const rows = db
+    .prepare(
+      `SELECT session.id, session.issued_at, session.expires_at,
+              session.attempt_lease_epoch,
+              attempt.status AS attempt_status, attempt.lease_epoch AS current_attempt_epoch,
+              invocation.status AS invocation_status
+       FROM provider_hook_sessions AS session
+       JOIN node_attempts AS attempt ON attempt.id = session.attempt_id
+       JOIN provider_invocations AS invocation ON invocation.id = session.invocation_id
+       WHERE session.run_id = ? AND session.status = 'ACTIVE'
+       ORDER BY session.id`,
+    )
+    .all(runId) as Array<{
+    id: string;
+    issued_at: string;
+    expires_at: string;
+    attempt_lease_epoch: number;
+    attempt_status: string;
+    current_attempt_epoch: number;
+    invocation_status: string;
+  }>;
+  const settled: string[] = [];
+  for (const row of rows) {
+    const expired = normalizeStoredTimestamp(runId, row.expires_at) <= now;
+    const superseded =
+      ['SUCCEEDED', 'FAILED', 'CANCELLED', 'UNCERTAIN'].includes(row.attempt_status) ||
+      row.current_attempt_epoch > row.attempt_lease_epoch ||
+      ['SUCCEEDED', 'FAILED', 'CANCELLED', 'UNCERTAIN'].includes(row.invocation_status);
+    if (!expired && !superseded) continue;
+    if (normalizeStoredTimestamp(runId, row.issued_at) > now) {
+      throw recoveryError(
+        'RECOVERY_STATE_CHANGED',
+        runId,
+        'hook session issue time postdates cancellation settlement',
+        { hookSessionId: row.id },
+      );
+    }
+    const status = expired ? 'EXPIRED' : 'REVOKED';
+    const authority = expired ? 'CLOCK_EXPIRY' : 'RECOVERY_SUPERSESSION';
+    const reason = expired ? 'run-cancellation-deadline' : 'run-cancellation-superseded';
+    const result = db
+      .prepare(
+        `UPDATE provider_hook_sessions
+         SET status = ?, terminal_at = ?, terminal_authority = ?, terminal_reason = ?
+         WHERE id = ? AND run_id = ? AND status = 'ACTIVE'`,
+      )
+      .run(status, now, authority, reason, row.id, runId);
+    if (result.changes !== 1) {
+      throw recoveryError(
+        'RECOVERY_STATE_CHANGED',
+        runId,
+        'hook session settlement lost its status CAS',
+        { hookSessionId: row.id },
+      );
+    }
+    settled.push(row.id);
+  }
+  return settled;
+}
+
+function readCancellationAttempts(db: Db, runId: string): CancellationAttemptRow[] {
+  return db
+    .prepare(
+      `SELECT attempt.id, attempt.node_run_id, node.node_key, attempt.ordinal,
+              attempt.status, attempt.lease_owner, attempt.lease_epoch,
+              attempt.lease_expires_at
+       FROM node_attempts AS attempt
+       JOIN node_runs AS node ON node.id = attempt.node_run_id
+       WHERE node.run_id = ?
+         AND attempt.status IN ('PENDING', 'LEASED', 'RUNNING', 'WAITING')
+       ORDER BY node.node_index, attempt.ordinal, attempt.id`,
+    )
+    .all(runId) as unknown as CancellationAttemptRow[];
+}
+
+function readLiveCancellationAttempts(
+  db: Db,
+  runId: string,
+  now: string,
+): CancellationAttemptRow[] {
+  return readCancellationAttempts(db, runId).filter((attempt) =>
+    isLiveCancellationAttempt(attempt, now),
+  );
+}
+
+function isLiveCancellationAttempt(attempt: CancellationAttemptRow, now: string): boolean {
+  return (
+    ['LEASED', 'RUNNING', 'WAITING'].includes(attempt.status) &&
+    attempt.lease_owner !== null &&
+    attempt.lease_owner.trim().length > 0 &&
+    attempt.lease_epoch >= 1 &&
+    attempt.lease_expires_at !== null &&
+    normalizeStoredTimestamp(attempt.id, attempt.lease_expires_at) > now
+  );
+}
+
+function isSafelyUnownedOrExpiredAttempt(attempt: CancellationAttemptRow, now: string): boolean {
+  if (attempt.status === 'PENDING') {
+    return attempt.lease_owner === null && attempt.lease_expires_at === null;
+  }
+  if (!['LEASED', 'RUNNING', 'WAITING'].includes(attempt.status)) return true;
+  return (
+    attempt.lease_owner !== null &&
+    attempt.lease_owner.trim().length > 0 &&
+    attempt.lease_epoch >= 1 &&
+    attempt.lease_expires_at !== null &&
+    normalizeStoredTimestamp(attempt.id, attempt.lease_expires_at) <= now
+  );
+}
+
+function readAttemptExternalRows(db: Db, attemptId: string): CancellationExternalRow[] {
+  return readExternalRows(db, 'attempt.id = ?', attemptId);
+}
+
+function readNodeExternalRows(db: Db, nodeRunId: string): CancellationExternalRow[] {
+  return readExternalRows(db, 'node.id = ?', nodeRunId);
+}
+
+function readExternalRows(
+  db: Db,
+  identityPredicate: 'attempt.id = ?' | 'node.id = ?',
+  identity: string,
+): CancellationExternalRow[] {
+  const rows: CancellationExternalRow[] = [];
+  const append = (
+    kind: CancellationExternalRow['kind'],
+    values: Array<{ id: string; attempt_id: string; status: string }>,
+  ): void => {
+    for (const value of values) rows.push({ kind, ...value });
+  };
+  append(
+    'provider-invocation',
+    db
+      .prepare(
+        `SELECT invocation.id, invocation.attempt_id, invocation.status
+         FROM provider_invocations AS invocation
+         JOIN node_attempts AS attempt ON attempt.id = invocation.attempt_id
+         JOIN node_runs AS node ON node.id = attempt.node_run_id
+         WHERE ${identityPredicate}
+           AND invocation.status IN ('PREPARED', 'RUNNING', 'UNCERTAIN')
+         ORDER BY invocation.id`,
+      )
+      .all(identity) as Array<{ id: string; attempt_id: string; status: string }>,
+  );
+  append(
+    'effect',
+    db
+      .prepare(
+        `SELECT effect.id, effect.attempt_id, effect.status
+         FROM effect_receipts AS effect
+         JOIN node_attempts AS attempt ON attempt.id = effect.attempt_id
+         JOIN node_runs AS node ON node.id = attempt.node_run_id
+         WHERE ${identityPredicate} AND effect.status IN ('PREPARED', 'UNCERTAIN')
+         ORDER BY effect.id`,
+      )
+      .all(identity) as Array<{ id: string; attempt_id: string; status: string }>,
+  );
+  append(
+    'hook-session',
+    db
+      .prepare(
+        `SELECT session.id, session.attempt_id, session.status
+         FROM provider_hook_sessions AS session
+         JOIN node_attempts AS attempt ON attempt.id = session.attempt_id
+         JOIN node_runs AS node ON node.id = attempt.node_run_id
+         WHERE ${identityPredicate} AND session.status = 'ACTIVE'
+         ORDER BY session.id`,
+      )
+      .all(identity) as Array<{ id: string; attempt_id: string; status: string }>,
+  );
+  append(
+    'workspace',
+    db
+      .prepare(
+        `SELECT workspace.id, attempt.id AS attempt_id, workspace.status
+         FROM attempt_workspaces AS workspace
+         JOIN node_attempts AS attempt ON attempt.id = workspace.attempt_id
+         JOIN node_runs AS node ON node.id = attempt.node_run_id
+         WHERE ${identityPredicate}
+           AND workspace.status IN ('ALLOCATED', 'DIRTY', 'COMMITTED', 'UNCERTAIN')
+         ORDER BY workspace.id`,
+      )
+      .all(identity) as Array<{ id: string; attempt_id: string; status: string }>,
+  );
+  return rows.sort(compareCancellationBlockerIdentity);
+}
+
+function appendCancellationAttemptEvent(
+  db: Db,
+  input: {
+    readonly run: RecoveryRunRow & {
+      execution_id: string;
+      workflow_version_id: string;
+      ir_hash: string;
+    };
+    readonly attempt: CancellationAttemptRow;
+    readonly now: string;
+    readonly status: 'CANCELLED' | 'UNCERTAIN';
+    readonly causationEventId: number;
+  },
+): WorkflowEventEnvelope {
+  const reasonCode =
+    input.status === 'CANCELLED'
+      ? 'run-cancellation-no-external-boundary'
+      : 'run-cancellation-external-boundary-unresolved';
+  return appendWorkflowEvent(
+    db,
+    {
+      specVersion: 'beaver.event/v1',
+      type: input.status === 'CANCELLED' ? 'attempt.cancelled' : 'attempt.uncertain',
+      occurredAt: input.now,
+      executionId: input.run.execution_id,
+      runId: input.run.id,
+      workflowVersionId: input.run.workflow_version_id,
+      irHash: input.run.ir_hash,
+      node: {
+        logicalKey: input.attempt.node_key,
+        nodeRunId: input.attempt.node_run_id,
+        attemptId: input.attempt.id,
+        ordinal: input.attempt.ordinal,
+      },
+      correlation: { causationEventId: input.causationEventId },
+      source: 'recovery:cancellation-settlement',
+      payload: input.status === 'CANCELLED' ? { reasonCode } : { reason: reasonCode },
+    },
+    {
+      project: (_event, projection) => {
+        const result = projection
+          .prepare(
+            `UPDATE node_attempts
+             SET status = ?, lease_owner = NULL, lease_expires_at = NULL,
+                 heartbeat_at = ?, ended_at = ?, result_digest = NULL,
+                 failure_code = ?, failure_detail = NULL
+             WHERE id = ? AND node_run_id = ? AND status = ?
+               AND lease_owner IS ? AND lease_epoch = ? AND lease_expires_at IS ?`,
+          )
+          .run(
+            input.status,
+            input.now,
+            input.now,
+            reasonCode,
+            input.attempt.id,
+            input.attempt.node_run_id,
+            input.attempt.status,
+            input.attempt.lease_owner,
+            input.attempt.lease_epoch,
+            input.attempt.lease_expires_at,
+          );
+        if (result.changes !== 1) {
+          throw recoveryError(
+            'RECOVERY_STATE_CHANGED',
+            input.run.id,
+            'attempt cancellation settlement lost its lease-state CAS',
+            { attemptId: input.attempt.id },
+          );
+        }
+      },
+    },
+  );
+}
+
+function readCancellationNodes(db: Db, runId: string): CancellationNodeRow[] {
+  return db
+    .prepare(
+      `SELECT id, node_key, status FROM node_runs
+       WHERE run_id = ?
+         AND status IN ('PENDING', 'READY', 'RUNNING', 'WAITING_APPROVAL')
+       ORDER BY node_index, id`,
+    )
+    .all(runId) as unknown as CancellationNodeRow[];
+}
+
+function nodeHasLiveAttempt(db: Db, nodeRunId: string, now: string): boolean {
+  const rows = db
+    .prepare(
+      `SELECT attempt.id, attempt.node_run_id, node.node_key, attempt.ordinal,
+              attempt.status, attempt.lease_owner, attempt.lease_epoch,
+              attempt.lease_expires_at
+       FROM node_attempts AS attempt
+       JOIN node_runs AS node ON node.id = attempt.node_run_id
+       WHERE attempt.node_run_id = ?
+         AND attempt.status IN ('PENDING', 'LEASED', 'RUNNING', 'WAITING')`,
+    )
+    .all(nodeRunId) as unknown as CancellationAttemptRow[];
+  return rows.some((attempt) => isLiveCancellationAttempt(attempt, now));
+}
+
+function nodeHasUncertainAttempt(db: Db, nodeRunId: string): boolean {
+  return Boolean(
+    db
+      .prepare(
+        `SELECT 1 FROM node_attempts
+         WHERE node_run_id = ? AND status = 'UNCERTAIN' LIMIT 1`,
+      )
+      .get(nodeRunId),
+  );
+}
+
+function readLatestAttemptEventId(
+  db: Db,
+  nodeRunId: string,
+  newlyAppended: ReadonlyMap<string, number>,
+): number | undefined {
+  const attemptIds = db
+    .prepare('SELECT id FROM node_attempts WHERE node_run_id = ? ORDER BY ordinal DESC, id DESC')
+    .all(nodeRunId) as Array<{ id: string }>;
+  for (const attempt of attemptIds) {
+    const id = newlyAppended.get(attempt.id);
+    if (id !== undefined) return id;
+  }
+  const row = db
+    .prepare(
+      `SELECT id FROM events
+       WHERE node_run_id = ? AND attempt_id IS NOT NULL
+         AND type IN ('attempt.cancelled', 'attempt.uncertain')
+       ORDER BY id DESC LIMIT 1`,
+    )
+    .get(nodeRunId) as { id: number } | undefined;
+  return row?.id;
+}
+
+function appendCancellationNodeEvent(
+  db: Db,
+  input: {
+    readonly run: RecoveryRunRow & {
+      execution_id: string;
+      workflow_version_id: string;
+      ir_hash: string;
+    };
+    readonly node: CancellationNodeRow;
+    readonly now: string;
+    readonly status: 'CANCELLED' | 'UNCERTAIN';
+    readonly causationEventId: number;
+  },
+): WorkflowEventEnvelope {
+  const reasonCode =
+    input.status === 'CANCELLED'
+      ? 'run-cancellation-no-external-boundary'
+      : 'run-cancellation-external-boundary-unresolved';
+  return appendWorkflowEvent(
+    db,
+    {
+      specVersion: 'beaver.event/v1',
+      type: input.status === 'CANCELLED' ? 'node.cancelled' : 'node.uncertain',
+      occurredAt: input.now,
+      executionId: input.run.execution_id,
+      runId: input.run.id,
+      workflowVersionId: input.run.workflow_version_id,
+      irHash: input.run.ir_hash,
+      node: { logicalKey: input.node.node_key, nodeRunId: input.node.id },
+      correlation: { causationEventId: input.causationEventId },
+      source: 'recovery:cancellation-settlement',
+      payload: input.status === 'CANCELLED' ? { reasonCode } : { reason: reasonCode },
+    },
+    {
+      project: (_event, projection) => {
+        const result = projection
+          .prepare(
+            `UPDATE node_runs
+             SET status = ?, ended_at = ?, output_digest = NULL,
+                 failure_code = ?, failure_detail = NULL
+             WHERE id = ? AND run_id = ? AND status = ?`,
+          )
+          .run(input.status, input.now, reasonCode, input.node.id, input.run.id, input.node.status);
+        if (result.changes !== 1) {
+          throw recoveryError(
+            'RECOVERY_STATE_CHANGED',
+            input.run.id,
+            'node cancellation settlement lost its status CAS',
+            { nodeRunId: input.node.id },
+          );
+        }
+      },
+    },
+  );
+}
+
+function readCancellationSettlementBlockers(
+  db: Db,
+  runId: string,
+  now: string,
+): CancellationSettlementBlocker[] {
+  const blockers: CancellationSettlementBlocker[] = [];
+  for (const attempt of readLiveCancellationAttempts(db, runId, now)) {
+    blockers.push({
+      kind: 'attempt-lease',
+      id: attempt.id,
+      attemptId: attempt.id,
+      status: attempt.status,
+      reasonCode: 'live-attempt-lease',
+    });
+  }
+  const uncertainAttempts = db
+    .prepare(
+      `SELECT attempt.id, attempt.status
+       FROM node_attempts AS attempt
+       JOIN node_runs AS node ON node.id = attempt.node_run_id
+       WHERE node.run_id = ? AND attempt.status = 'UNCERTAIN'
+       ORDER BY attempt.id`,
+    )
+    .all(runId) as Array<{ id: string; status: string }>;
+  for (const attempt of uncertainAttempts) {
+    blockers.push({
+      kind: 'attempt-lease',
+      id: attempt.id,
+      attemptId: attempt.id,
+      status: attempt.status,
+      reasonCode: 'attempt-settlement-uncertain',
+    });
+  }
+  for (const external of readExternalRowsForRun(db, runId)) {
+    blockers.push({
+      kind: external.kind,
+      id: external.id,
+      attemptId: external.attempt_id,
+      status: external.status,
+      reasonCode: `${external.kind}-unresolved`,
+    });
+  }
+  const activeCapabilities = db
+    .prepare(
+      `SELECT id, attempt_id, status FROM capability_leases
+       WHERE run_id = ? AND status = 'ACTIVE' ORDER BY id`,
+    )
+    .all(runId) as Array<{ id: string; attempt_id: string; status: string }>;
+  for (const capability of activeCapabilities) {
+    blockers.push({
+      kind: 'capability-lease',
+      id: capability.id,
+      attemptId: capability.attempt_id,
+      status: capability.status,
+      reasonCode: 'capability-lease-unresolved',
+    });
+  }
+  const uncertainNodes = db
+    .prepare(
+      "SELECT id, status FROM node_runs WHERE run_id = ? AND status = 'UNCERTAIN' ORDER BY id",
+    )
+    .all(runId) as Array<{ id: string; status: string }>;
+  for (const node of uncertainNodes) {
+    blockers.push({
+      kind: 'node',
+      id: node.id,
+      attemptId: null,
+      status: node.status,
+      reasonCode: 'node-settlement-uncertain',
+    });
+  }
+  return blockers.sort(compareCancellationBlockers);
+}
+
+function readExternalRowsForRun(db: Db, runId: string): CancellationExternalRow[] {
+  const nodeRows = db
+    .prepare('SELECT id FROM node_runs WHERE run_id = ? ORDER BY id')
+    .all(runId) as Array<{ id: string }>;
+  const rows = nodeRows.flatMap((node) => readNodeExternalRows(db, node.id));
+  const unique = new Map(rows.map((row) => [`${row.kind}\0${row.id}`, row] as const));
+  return [...unique.values()].sort(compareCancellationBlockerIdentity);
+}
+
+function compareCancellationBlockerIdentity(
+  left: CancellationExternalRow,
+  right: CancellationExternalRow,
+): number {
+  return left.kind.localeCompare(right.kind) || left.id.localeCompare(right.id);
+}
+
+function compareCancellationBlockers(
+  left: CancellationSettlementBlocker,
+  right: CancellationSettlementBlocker,
+): number {
+  return left.kind.localeCompare(right.kind) || left.id.localeCompare(right.id);
+}
+
 interface RuntimeSettlementBlocker {
   readonly kind:
     | 'node'
     | 'attempt'
     | 'invocation'
     | 'capability-lease'
+    | 'hook-session'
     | 'workspace'
     | 'checkpoint'
     | 'evidence';
@@ -1154,7 +2068,7 @@ function readCancellationReconciliationBlockers(db: Db, runId: string): RuntimeS
         `SELECT attempt.id, attempt.status
          FROM node_attempts AS attempt
          JOIN node_runs AS node ON node.id = attempt.node_run_id
-         WHERE node.run_id = ? AND attempt.status IN ('LEASED', 'RUNNING', 'WAITING')
+         WHERE node.run_id = ? AND attempt.status IN ('PENDING', 'LEASED', 'RUNNING', 'WAITING')
          ORDER BY attempt.id`,
       )
       .all(runId) as Array<{ id: string; status: string }>,
@@ -1191,6 +2105,25 @@ function readCancellationReconciliationBlockers(db: Db, runId: string): RuntimeS
       )
       .all(runId) as Array<{ id: string; status: string }>,
   );
+  append(
+    'hook-session',
+    db
+      .prepare(
+        `SELECT id, status FROM provider_hook_sessions
+         WHERE run_id = ? AND status = 'ACTIVE' ORDER BY id`,
+      )
+      .all(runId) as Array<{ id: string; status: string }>,
+  );
+  append(
+    'checkpoint',
+    db
+      .prepare(
+        `SELECT id, lifecycle_state AS status FROM checkpoints
+         WHERE run_id = ? AND runtime_schema_version = 'beaver.runtime/v1'
+           AND lifecycle_state = 'OPEN' ORDER BY id`,
+      )
+      .all(runId) as Array<{ id: string; status: string }>,
+  );
   blockers.sort(
     (left, right) => left.kind.localeCompare(right.kind) || left.id.localeCompare(right.id),
   );
@@ -1205,21 +2138,6 @@ function assertNormalTerminalReady(
   const blockers = readCancellationReconciliationBlockers(db, runId);
   const effects = readUncertainEffects(db, runId);
   const uncertainInvocations = readUncertainInvocations(db, runId);
-  const openCheckpoints = db
-    .prepare(
-      `SELECT id, lifecycle_state AS status FROM checkpoints
-       WHERE run_id = ? AND runtime_schema_version = 'beaver.runtime/v1'
-         AND lifecycle_state = 'OPEN'
-       ORDER BY id`,
-    )
-    .all(runId) as Array<{ id: string; status: string }>;
-  blockers.push(
-    ...openCheckpoints.map((row) => ({
-      kind: 'checkpoint' as const,
-      id: row.id,
-      status: row.status,
-    })),
-  );
   if (state === 'COMPLETED') {
     const incompleteNodes = db
       .prepare(

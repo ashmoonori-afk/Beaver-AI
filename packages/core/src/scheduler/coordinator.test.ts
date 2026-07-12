@@ -20,6 +20,7 @@ import { coordinateDurableRun } from './coordinator.js';
 
 const T0 = '2026-07-13T00:00:00.000Z';
 const T1 = '2026-07-13T00:00:01.000Z';
+const T5 = '2026-07-13T00:00:05.000Z';
 const T10 = '2026-07-13T00:00:10.000Z';
 const T60 = '2026-07-13T00:01:00.000Z';
 const opened: Db[] = [];
@@ -450,6 +451,169 @@ describe('durable run coordinator', () => {
     expect(JSON.stringify(target.db.prepare('SELECT * FROM events').all())).not.toContain(
       '"state":"COMPLETED"',
     );
+  });
+
+  it('cancels materialized pending work and closes an initial cancellation as ABORTED', async () => {
+    const target = fixture([agentNode('build')]);
+    const prepared = prepareSchedulerTick(target.db, { runLease: target.lease, now: T0 });
+    const ready = prepared.ready[0];
+    if (!ready) throw new Error('fixture ready node missing');
+    requestCancellation(target.db, {
+      runId: 'run-1',
+      now: T1,
+      requestId: 'cancel-before-dispatch',
+      actor: { principalId: 'operator-1', authenticationMethod: 'test-attested' },
+    });
+    const execute = vi.fn(() => ({ status: 'FAILED' as const, failureCode: 'must.not.run' }));
+
+    const receipt = await coordinateDurableRun(
+      target.db,
+      input(target, registryWith(execute), { now: () => T1 }),
+    );
+
+    expect(receipt).toMatchObject({
+      state: 'ABORTED',
+      disposition: 'TERMINAL',
+      reasonCode: 'coordinator.cancellation-settled',
+      ticks: 0,
+    });
+    expect(execute).not.toHaveBeenCalled();
+    expect(
+      target.db.prepare('SELECT status FROM node_attempts WHERE id = ?').get(ready.attemptId),
+    ).toEqual({ status: 'CANCELLED' });
+    expect(
+      target.db.prepare('SELECT status FROM node_runs WHERE id = ?').get(ready.nodeRunId),
+    ).toEqual({ status: 'CANCELLED' });
+    expect(target.db.prepare('SELECT type FROM events ORDER BY id DESC LIMIT 3').all()).toEqual([
+      { type: 'run.terminal' },
+      { type: 'node.cancelled' },
+      { type: 'attempt.cancelled' },
+    ]);
+  });
+
+  it('moves PREPARED provider ambiguity to UNCERTAIN without treating death as dispatch proof', async () => {
+    const target = fixture([agentNode('build')]);
+    const prepared = prepareSchedulerTick(target.db, { runLease: target.lease, now: T0 });
+    const ready = prepared.ready[0];
+    if (!ready) throw new Error('fixture ready node missing');
+    target.db.prepare("UPDATE node_runs SET status = 'RUNNING' WHERE id = ?").run(ready.nodeRunId);
+    target.db
+      .prepare(
+        `UPDATE node_attempts
+         SET status = 'RUNNING', lease_owner = 'killed-worker', lease_epoch = 1,
+             lease_expires_at = ?, heartbeat_at = ?
+         WHERE id = ?`,
+      )
+      .run(T1, T0, ready.attemptId);
+    target.db
+      .prepare(
+        `INSERT INTO provider_invocations
+          (id, run_id, node_run_id, attempt_id, ordinal, status,
+           requested_provider, requested_model, requested_profile_id,
+           request_digest, prepared_at)
+         VALUES ('provider-before-start-ack', 'run-1', ?, ?, 1, 'PREPARED',
+                 'provider', 'model', 'profile', ?, ?)`,
+      )
+      .run(ready.nodeRunId, ready.attemptId, digest('provider-request'), T0);
+    requestCancellation(target.db, {
+      runId: 'run-1',
+      now: T1,
+      requestId: 'cancel-after-process-kill',
+      actor: { principalId: 'operator-1', authenticationMethod: 'test-attested' },
+    });
+    const execute = vi.fn(() => ({ status: 'FAILED' as const, failureCode: 'must.not.run' }));
+
+    const receipt = await coordinateDurableRun(
+      target.db,
+      input(target, registryWith(execute), { now: () => T10 }),
+    );
+
+    expect(receipt).toMatchObject({
+      state: 'UNCERTAIN',
+      disposition: 'SUSPENDED',
+      reasonCode: 'coordinator.cancellation-uncertain',
+      ticks: 0,
+    });
+    expect(execute).not.toHaveBeenCalled();
+    expect(
+      target.db
+        .prepare('SELECT status FROM provider_invocations WHERE id = ?')
+        .get('provider-before-start-ack'),
+    ).toEqual({ status: 'PREPARED' });
+    expect(
+      target.db.prepare('SELECT status FROM node_attempts WHERE id = ?').get(ready.attemptId),
+    ).toEqual({ status: 'UNCERTAIN' });
+    expect(
+      target.db.prepare("SELECT COUNT(*) AS count FROM events WHERE type = 'run.terminal'").get(),
+    ).toEqual({ count: 0 });
+  });
+
+  it('reports a non-idempotent suspension when it settles expired work beside a live attempt', async () => {
+    const target = fixture([agentNode('live'), agentNode('expired')]);
+    const prepared = prepareSchedulerTick(target.db, { runLease: target.lease, now: T0 });
+    const live = prepared.ready.find(({ nodeKey }) => nodeKey === 'live');
+    const expired = prepared.ready.find(({ nodeKey }) => nodeKey === 'expired');
+    if (!live || !expired) throw new Error('mixed cancellation fixture nodes missing');
+    target.db
+      .prepare("UPDATE node_runs SET status = 'RUNNING' WHERE id IN (?, ?)")
+      .run(live.nodeRunId, expired.nodeRunId);
+    target.db
+      .prepare(
+        `UPDATE node_attempts
+         SET status = 'RUNNING', lease_owner = ?, lease_epoch = 1,
+             lease_expires_at = ?, heartbeat_at = ?
+         WHERE id = ?`,
+      )
+      .run('live-worker', T10, T0, live.attemptId);
+    target.db
+      .prepare(
+        `UPDATE node_attempts
+         SET status = 'RUNNING', lease_owner = ?, lease_epoch = 1,
+             lease_expires_at = ?, heartbeat_at = ?
+         WHERE id = ?`,
+      )
+      .run('expired-worker', T1, T0, expired.attemptId);
+    requestCancellation(target.db, {
+      runId: 'run-1',
+      now: T1,
+      requestId: 'cancel-mixed-leases',
+      actor: { principalId: 'operator-1', authenticationMethod: 'test-attested' },
+    });
+    const execute = vi.fn(() => ({ status: 'FAILED' as const, failureCode: 'must.not.run' }));
+
+    const receipt = await coordinateDurableRun(
+      target.db,
+      input(target, registryWith(execute), { now: () => T5 }),
+    );
+
+    expect(receipt).toMatchObject({
+      state: 'CANCEL_REQUESTED',
+      disposition: 'SUSPENDED',
+      reasonCode: 'coordinator.cancellation-settlement-pending',
+      idempotentReplay: false,
+      eventId: expect.any(Number),
+      wakeAt: T10,
+      ticks: 0,
+    });
+    expect(execute).not.toHaveBeenCalled();
+    expect(
+      target.db
+        .prepare('SELECT id, status FROM node_attempts WHERE id IN (?, ?) ORDER BY id')
+        .all(live.attemptId, expired.attemptId),
+    ).toEqual(
+      [
+        { id: live.attemptId, status: 'RUNNING' },
+        { id: expired.attemptId, status: 'CANCELLED' },
+      ].sort((left, right) => left.id.localeCompare(right.id)),
+    );
+    expect(
+      target.db
+        .prepare(
+          `SELECT type FROM events
+           WHERE type IN ('attempt.cancelled', 'node.cancelled') ORDER BY id`,
+        )
+        .all(),
+    ).toEqual([{ type: 'attempt.cancelled' }, { type: 'node.cancelled' }]);
   });
 
   it('lets a stale run fence write no coordinator events or projections', async () => {

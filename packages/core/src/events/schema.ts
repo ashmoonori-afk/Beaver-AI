@@ -122,7 +122,11 @@ export const WorkflowEventPayloadSchemas = {
     .object({
       requestId: z.string().min(1),
       requestedBy: z.string().min(1),
-      reason: z.string().optional(),
+      reason: z
+        .string()
+        .min(1)
+        .refine((value) => value.trim().length > 0, 'reason must contain non-whitespace')
+        .optional(),
     })
     .passthrough(),
   'run.forked': z

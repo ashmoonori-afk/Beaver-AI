@@ -2,12 +2,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { appendWorkflowEvent } from '../events/append.js';
 import type { WorkflowEventInput } from '../events/schema.js';
 import { post } from '../feedback/checkpoint.js';
-import { claimRunLease } from '../runtime/lease.js';
+import { claimAttemptLease, claimRunLease, commitAttemptCompletion } from '../runtime/lease.js';
 import { closeDb, openDb, type Db } from '../workspace/db.js';
 import { runMigrations } from '../workspace/migrate.js';
 
@@ -16,6 +16,7 @@ import {
   canonicalReplayCheck,
   classifyResumeMode,
   commitOwnedRunTerminal,
+  convergeCancellationSettlement,
   finalizeCancellationRecovery,
   replayCheck,
   requestCancellation,
@@ -65,6 +66,10 @@ function seedRuntime(target: Db, status = 'PENDING', id = 'run-1'): void {
       (id, node_run_id, ordinal, idempotency_key, status, created_at)
       VALUES ('attempt-1', 'node-1', 1, 'attempt-key-1', 'PENDING', '${T0}');
   `);
+}
+
+function requestTestCancellation(target: Db = db, now = T1, requestId = 'test-cancellation'): void {
+  requestCancellation(target, { runId: 'run-1', now, requestId, actor: OPERATOR });
 }
 
 function append(
@@ -265,7 +270,7 @@ describe('fenced recovery acquisition', () => {
   });
 
   it('requires the caller to name the exact branch', () => {
-    db.prepare("UPDATE runs SET status = 'CANCEL_REQUESTED' WHERE id = 'run-1'").run();
+    requestTestCancellation();
     expect(() =>
       acquireRecoveryLease(db, {
         runId: 'run-1',
@@ -316,6 +321,321 @@ describe('fenced recovery acquisition', () => {
 });
 
 describe('cancellation and terminal fencing', () => {
+  it('rejects a blank cancellation reason before writing its event or projection', () => {
+    expect(() =>
+      requestCancellation(db, {
+        runId: 'run-1',
+        now: T0,
+        requestId: 'blank-reason',
+        actor: OPERATOR,
+        reason: '   ',
+      }),
+    ).toThrowError(expect.objectContaining({ code: 'RECOVERY_INVALID_ARGUMENT' }));
+    expect(db.prepare("SELECT status FROM runs WHERE id = 'run-1'").get()).toEqual({
+      status: 'PENDING',
+    });
+    expect(
+      db
+        .prepare("SELECT COUNT(*) AS count FROM events WHERE type = 'run.cancellation.requested'")
+        .get(),
+    ).toEqual({ count: 0 });
+  });
+
+  it('rejects a cancellation projection that has no durable typed fact', () => {
+    db.prepare("UPDATE runs SET status = 'CANCEL_REQUESTED' WHERE id = 'run-1'").run();
+    const session = acquireRecoveryLease(db, {
+      runId: 'run-1',
+      mode: 'cancel-recovery',
+      owner: 'cancel-owner',
+      now: T0,
+      ttlMs: 5_000,
+    });
+
+    expect(() =>
+      convergeCancellationSettlement(db, { lease: session.lease, now: T1 }),
+    ).toThrowError(expect.objectContaining({ code: 'RECOVERY_STATE_CHANGED' }));
+    expect(
+      db
+        .prepare(
+          `SELECT COUNT(*) AS count FROM events
+           WHERE type IN ('checkpoint.cancelled', 'attempt.cancelled', 'node.cancelled')`,
+        )
+        .get(),
+    ).toEqual({ count: 0 });
+    expect(db.prepare("SELECT status FROM node_attempts WHERE id = 'attempt-1'").get()).toEqual({
+      status: 'PENDING',
+    });
+  });
+
+  it('atomically cancels zero-external attempts, nodes, checkpoints, and expired capabilities', () => {
+    post(db, {
+      runId: 'run-1',
+      kind: 'plan-approval',
+      prompt: 'Approve?',
+      generation: 0,
+      payloadDigest: 'sha256:cancel-checkpoint',
+    });
+    requestTestCancellation();
+    db.exec(`
+      UPDATE node_runs SET status = 'RUNNING' WHERE id = 'node-1';
+      UPDATE node_attempts
+      SET status = 'RUNNING', lease_owner = 'dead-worker', lease_epoch = 1,
+          lease_expires_at = '${T1}', heartbeat_at = '${T0}'
+      WHERE id = 'attempt-1';
+      INSERT INTO capability_leases
+        (id, run_id, node_run_id, attempt_id, generation, epoch, status,
+         capabilities_json, scope_json, policy_snapshot_hash, issuer, issued_at, expires_at)
+      VALUES
+        ('capability-cancel', 'run-1', 'node-1', 'attempt-1', 1, 1, 'ACTIVE',
+         '["git.push"]', '{"repository":"beaver"}', 'sha256:policy',
+         'test', '${T0}', '${T1}');
+    `);
+    const session = acquireRecoveryLease(db, {
+      runId: 'run-1',
+      mode: 'cancel-recovery',
+      owner: 'cancel-owner',
+      now: T5,
+      ttlMs: 5_000,
+    });
+
+    const settlement = convergeCancellationSettlement(db, { lease: session.lease, now: T6 });
+
+    expect(settlement).toMatchObject({
+      disposition: 'SETTLED',
+      cancelledAttemptIds: ['attempt-1'],
+      cancelledNodeRunIds: ['node-1'],
+      cancelledCheckpointIds: [expect.stringMatching(/^cp-v1-/)],
+      settledCapabilityLeaseIds: ['capability-cancel'],
+      blockers: [],
+      providerRecallAllowed: false,
+      originalEffectReexecutionCount: 0,
+    });
+    expect(
+      db
+        .prepare(
+          `SELECT status, lease_owner, lease_expires_at, failure_code
+           FROM node_attempts WHERE id = 'attempt-1'`,
+        )
+        .get(),
+    ).toEqual({
+      status: 'CANCELLED',
+      lease_owner: null,
+      lease_expires_at: null,
+      failure_code: 'run-cancellation-no-external-boundary',
+    });
+    expect(db.prepare("SELECT status FROM node_runs WHERE id = 'node-1'").get()).toEqual({
+      status: 'CANCELLED',
+    });
+    expect(
+      db.prepare("SELECT status FROM capability_leases WHERE id = 'capability-cancel'").get(),
+    ).toEqual({ status: 'EXPIRED' });
+    expect(
+      db.prepare('SELECT lifecycle_state, status FROM checkpoints WHERE run_id = ?').get('run-1'),
+    ).toEqual({ lifecycle_state: 'CANCELLED', status: 'cancelled' });
+    expect(
+      db
+        .prepare(
+          `SELECT type FROM events
+           WHERE type IN ('checkpoint.cancelled', 'attempt.cancelled', 'node.cancelled')
+           ORDER BY id`,
+        )
+        .all(),
+    ).toEqual([
+      { type: 'checkpoint.cancelled' },
+      { type: 'attempt.cancelled' },
+      { type: 'node.cancelled' },
+    ]);
+  });
+
+  it('waits for a live attempt, then converges after a killed worker loses its lease', () => {
+    requestTestCancellation(db, T0);
+    db.exec(`
+      UPDATE node_runs SET status = 'RUNNING' WHERE id = 'node-1';
+      UPDATE node_attempts
+      SET status = 'RUNNING', lease_owner = 'worker-process', lease_epoch = 1,
+          lease_expires_at = '${T10}', heartbeat_at = '${T0}'
+      WHERE id = 'attempt-1';
+    `);
+    const session = acquireRecoveryLease(db, {
+      runId: 'run-1',
+      mode: 'cancel-recovery',
+      owner: 'cancel-owner',
+      now: T0,
+      ttlMs: 60_000,
+    });
+
+    expect(convergeCancellationSettlement(db, { lease: session.lease, now: T1 })).toMatchObject({
+      disposition: 'WAITING',
+      nextWakeAt: T10,
+      cancelledAttemptIds: [],
+      blockers: [expect.objectContaining({ id: 'attempt-1', reasonCode: 'live-attempt-lease' })],
+    });
+    expect(db.prepare("SELECT status FROM node_attempts WHERE id = 'attempt-1'").get()).toEqual({
+      status: 'RUNNING',
+    });
+
+    expect(convergeCancellationSettlement(db, { lease: session.lease, now: T10 })).toMatchObject({
+      disposition: 'SETTLED',
+      cancelledAttemptIds: ['attempt-1'],
+      cancelledNodeRunIds: ['node-1'],
+    });
+  });
+
+  it('classifies PREPARED invocation ambiguity without treating process death as dispatch proof', () => {
+    requestTestCancellation();
+    db.exec(`
+      UPDATE node_runs SET status = 'RUNNING' WHERE id = 'node-1';
+      UPDATE node_attempts
+      SET status = 'RUNNING', lease_owner = 'killed-provider-worker', lease_epoch = 1,
+          lease_expires_at = '${T1}', heartbeat_at = '${T0}'
+      WHERE id = 'attempt-1';
+      INSERT INTO provider_invocations
+        (id, run_id, node_run_id, attempt_id, ordinal, status,
+         requested_provider, requested_model, requested_profile_id,
+         request_digest, prepared_at)
+      VALUES
+        ('invocation-before-spawn-ack', 'run-1', 'node-1', 'attempt-1', 1, 'PREPARED',
+         'provider', 'model', 'profile', 'sha256:request', '${T0}');
+    `);
+    const session = acquireRecoveryLease(db, {
+      runId: 'run-1',
+      mode: 'cancel-recovery',
+      owner: 'cancel-owner',
+      now: T5,
+      ttlMs: 5_000,
+    });
+
+    const settlement = convergeCancellationSettlement(db, { lease: session.lease, now: T6 });
+
+    expect(settlement).toMatchObject({
+      disposition: 'UNCERTAIN',
+      cancelledAttemptIds: [],
+      uncertainAttemptIds: ['attempt-1'],
+      uncertainNodeRunIds: ['node-1'],
+      providerRecallAllowed: false,
+      originalEffectReexecutionCount: 0,
+      blockers: expect.arrayContaining([
+        expect.objectContaining({
+          kind: 'provider-invocation',
+          id: 'invocation-before-spawn-ack',
+          status: 'PREPARED',
+        }),
+      ]),
+    });
+    expect(
+      db
+        .prepare('SELECT status FROM provider_invocations WHERE id = ?')
+        .get('invocation-before-spawn-ack'),
+    ).toEqual({ status: 'PREPARED' });
+    expect(
+      db.prepare("SELECT COUNT(*) AS count FROM events WHERE type = 'attempt.cancelled'").get(),
+    ).toEqual({ count: 0 });
+  });
+
+  it('rejects a superseded fence and replays settlement idempotently across two connections', () => {
+    closeDb(db);
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'beaver-cancel-settle-cas-'));
+    const databasePath = path.join(directory, 'beaver.db');
+    const first = openDb({ path: databasePath });
+    const second = openDb({ path: databasePath });
+    try {
+      runMigrations(first);
+      seedRuntime(first);
+      requestTestCancellation(first, T0);
+      const firstLease = acquireRecoveryLease(first, {
+        runId: 'run-1',
+        mode: 'cancel-recovery',
+        owner: 'first-owner',
+        now: T0,
+        ttlMs: 1_000,
+      }).lease;
+      const secondLease = acquireRecoveryLease(second, {
+        runId: 'run-1',
+        mode: 'cancel-recovery',
+        owner: 'second-owner',
+        now: T1,
+        ttlMs: 5_000,
+      }).lease;
+
+      expect(() =>
+        convergeCancellationSettlement(first, { lease: firstLease, now: T1 }),
+      ).toThrowError(expect.objectContaining({ code: 'LEASE_FENCE_REJECTED' }));
+      expect(
+        first.prepare("SELECT COUNT(*) AS count FROM events WHERE type LIKE '%.cancelled'").get(),
+      ).toEqual({ count: 0 });
+
+      const winner = convergeCancellationSettlement(second, { lease: secondLease, now: T1 });
+      const replay = convergeCancellationSettlement(first, { lease: secondLease, now: T1 });
+      expect(winner).toMatchObject({ disposition: 'SETTLED', cancelledAttemptIds: ['attempt-1'] });
+      expect(replay).toMatchObject({ disposition: 'SETTLED', cancelledAttemptIds: [] });
+      expect(
+        first
+          .prepare(
+            `SELECT type, COUNT(*) AS count FROM events
+             WHERE type IN ('attempt.cancelled', 'node.cancelled') GROUP BY type ORDER BY type`,
+          )
+          .all(),
+      ).toEqual([
+        { type: 'attempt.cancelled', count: 1 },
+        { type: 'node.cancelled', count: 1 },
+      ]);
+    } finally {
+      closeDb(first);
+      closeDb(second);
+      fs.rmSync(directory, { recursive: true, force: true });
+      db = openDb({ path: ':memory:' });
+    }
+  });
+
+  it('fences a stale attempt callback after cancellation owns the expired attempt', () => {
+    const runLease = claimRunLease(db, {
+      runId: 'run-1',
+      owner: 'scheduler-owner',
+      now: T0,
+      ttlMs: 60_000,
+      eligibleStatuses: ['PENDING'],
+    });
+    const staleAttempt = claimAttemptLease(db, {
+      attemptId: 'attempt-1',
+      owner: 'worker-process',
+      runLease,
+      now: T0,
+      ttlMs: 1_000,
+    });
+    requestCancellation(db, {
+      runId: 'run-1',
+      now: T0,
+      requestId: 'cancel-stale-worker',
+      actor: OPERATOR,
+    });
+    convergeCancellationSettlement(db, { lease: runLease, now: T1 });
+    const projection = vi.fn();
+
+    expect(() =>
+      commitAttemptCompletion(
+        db,
+        {
+          lease: staleAttempt,
+          now: T1,
+          outcome: { status: 'FAILED', failureCode: 'late-provider-callback' },
+        },
+        projection,
+      ),
+    ).toThrowError(expect.objectContaining({ code: 'LEASE_FENCE_REJECTED' }));
+    expect(projection).not.toHaveBeenCalled();
+    expect(db.prepare("SELECT status FROM node_attempts WHERE id = 'attempt-1'").get()).toEqual({
+      status: 'CANCELLED',
+    });
+    expect(
+      db
+        .prepare(
+          `SELECT type, COUNT(*) AS count FROM events
+           WHERE type IN ('attempt.cancelled', 'attempt.failed') GROUP BY type`,
+        )
+        .all(),
+    ).toEqual([{ type: 'attempt.cancelled', count: 1 }]);
+  });
+
   it('rejects COMPLETED while proof-bearing nodes are unfinished', () => {
     seedTypedStart();
     const lease = claimRunLease(db, {
@@ -423,7 +743,7 @@ describe('cancellation and terminal fencing', () => {
   });
 
   it('terminalizes cancellation as ABORTED only when no unresolved effect exists', () => {
-    db.prepare("UPDATE runs SET status = 'CANCEL_REQUESTED' WHERE id = 'run-1'").run();
+    requestTestCancellation(db, T0);
     const beforeInvocations = db
       .prepare('SELECT COUNT(*) AS count FROM provider_invocations')
       .get() as { count: number };
@@ -447,7 +767,7 @@ describe('cancellation and terminal fencing', () => {
   });
 
   it('preserves unresolved effects and returns UNCERTAIN without invoking new work', () => {
-    db.prepare("UPDATE runs SET status = 'CANCEL_REQUESTED' WHERE id = 'run-1'").run();
+    requestTestCancellation(db, T0);
     seedPreparedEffect();
     db.exec(`
       UPDATE node_attempts
@@ -482,7 +802,7 @@ describe('cancellation and terminal fencing', () => {
   });
 
   it('refuses a false ABORTED result while runtime resources are still active', () => {
-    db.prepare("UPDATE runs SET status = 'CANCEL_REQUESTED' WHERE id = 'run-1'").run();
+    requestTestCancellation(db, T0);
     seedPreparedEffect();
     const session = acquireRecoveryLease(db, {
       runId: 'run-1',

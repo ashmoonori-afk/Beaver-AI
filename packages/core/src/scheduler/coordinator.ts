@@ -18,6 +18,7 @@ import {
   type RunSchedulerTickInput,
   type SchedulerTickResult,
 } from './durable-scheduler.js';
+import { convergeCancellationSettlement } from './recovery.js';
 
 export type RunCoordinatorErrorCode =
   | 'COORDINATOR_INVALID_ARGUMENT'
@@ -495,17 +496,20 @@ function settleCancellation(
       'cancellation settlement requires CANCEL_REQUESTED exactly',
     );
   }
-  if (hasUncertainty(snapshot)) {
-    return transitionToUncertain(
-      db,
-      lease,
-      snapshot,
-      now,
-      context,
-      'coordinator.cancellation-uncertain',
-    );
-  }
-  if (hasSettlementBlockers(snapshot)) {
+  const convergence = convergeCancellationSettlement(db, { lease, now });
+  const converged = readFencedSnapshot(db, lease, now);
+  if (convergence.disposition === 'WAITING') {
+    const typedSettlementEventWritten =
+      convergence.cancelledAttemptIds.length > 0 ||
+      convergence.uncertainAttemptIds.length > 0 ||
+      convergence.cancelledNodeRunIds.length > 0 ||
+      convergence.uncertainNodeRunIds.length > 0 ||
+      convergence.cancelledCheckpointIds.length > 0;
+    const anySettlementWrite =
+      typedSettlementEventWritten ||
+      convergence.settledCapabilityLeaseIds.length > 0 ||
+      convergence.settledHookSessionIds.length > 0;
+    const eventId = typedSettlementEventWritten ? convergence.lastSettlementEventId : null;
     return suspendedReceipt(
       db,
       lease,
@@ -513,7 +517,29 @@ function settleCancellation(
       'CANCEL_REQUESTED',
       'coordinator.cancellation-settlement-pending',
       context,
-      snapshot.nextWakeAt,
+      convergence.nextWakeAt ?? converged.nextWakeAt,
+      { eventId, idempotentReplay: !anySettlementWrite },
+    );
+  }
+  if (convergence.disposition === 'UNCERTAIN' || hasUncertainty(converged)) {
+    return transitionToUncertain(
+      db,
+      lease,
+      converged,
+      now,
+      context,
+      'coordinator.cancellation-uncertain',
+    );
+  }
+  if (hasSettlementBlockers(converged)) {
+    return suspendedReceipt(
+      db,
+      lease,
+      now,
+      'CANCEL_REQUESTED',
+      'coordinator.cancellation-settlement-pending',
+      context,
+      convergence.nextWakeAt ?? converged.nextWakeAt,
     );
   }
   return commitRunTerminal(db, {
@@ -1138,6 +1164,10 @@ function suspendedReceipt(
   reasonCode: string,
   context: StopContext,
   wakeAt: string | null = null,
+  settlement: {
+    readonly eventId?: number | null;
+    readonly idempotentReplay?: boolean;
+  } = {},
 ): RunCoordinatorReceipt {
   releaseOwnedRunLease(db, lease, now, state);
   return makeReceipt(db, lease, {
@@ -1146,9 +1176,9 @@ function suspendedReceipt(
     reasonCode,
     ticks: context.ticks,
     readyNodesObserved: context.readyNodesObserved,
-    eventId: null,
+    eventId: settlement.eventId ?? null,
     wakeAt,
-    idempotentReplay: true,
+    idempotentReplay: settlement.idempotentReplay ?? true,
   });
 }
 
