@@ -162,6 +162,7 @@ export * from './runtime/lease.js';
 
 // prompts/v1 — serializable Senpi-inspired registry and fail-closed resolver
 export * from './prompts/v1/registry.js';
+export * from './prompts/v1/composer.js';
 
 // prd/ (v0.2 — author + render + freeze + parse + dispatcher + reviewer)
 export * from './prd/render.js';

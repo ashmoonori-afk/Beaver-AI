@@ -116,6 +116,8 @@ describe('@beaver-ai/core barrel', () => {
   it('exposes the immutable prompt registry and resolver', () => {
     expect(typeof core.compilePromptRegistry).toBe('function');
     expect(typeof core.resolvePromptPreset).toBe('function');
+    expect(typeof core.composePromptBundle).toBe('function');
+    expect(typeof core.planPromptDelivery).toBe('function');
     expect(core.PROMPT_RESOLVER_VERSION).toBe('beaver.prompt-resolver/v1');
   });
 });
