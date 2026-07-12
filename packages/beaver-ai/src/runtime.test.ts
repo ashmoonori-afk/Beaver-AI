@@ -579,7 +579,7 @@ describe('BeaverRuntimeV1 composition boundary', () => {
     }).rejects.toMatchObject({ code: 'HEADLESS_LEDGER_CORRUPT' });
   });
 
-  it('commits abort before signaling and routes recovery through cancel-recovery only', async () => {
+  it('commits abort before signaling and settles effect-free cancel recovery', async () => {
     const execute = vi.fn(() => ({
       status: 'WAITING' as const,
       reasonCode: 'fixture.long-running',
@@ -622,18 +622,24 @@ describe('BeaverRuntimeV1 composition boundary', () => {
     const recovery = await headless.resume({ runId: started.runId });
     expect(recovery.recovery.mode).toBe('cancel-recovery');
     expect(recovery.coordination).toMatchObject({
-      state: 'CANCEL_REQUESTED',
-      disposition: 'SUSPENDED',
-      reasonCode: 'coordinator.cancellation-settlement-pending',
+      state: 'ABORTED',
+      disposition: 'TERMINAL',
+      reasonCode: 'coordinator.cancellation-settled',
     });
     expect(execute).toHaveBeenCalledTimes(1);
 
     const db = openDb({ path: dbPath, wal: false });
     try {
-      expect(getRun(db, started.runId)?.status).toBe('CANCEL_REQUESTED');
+      expect(getRun(db, started.runId)?.status).toBe('ABORTED');
       expect(db.prepare('SELECT COUNT(*) AS count FROM provider_invocations').get()).toEqual({
         count: 0,
       });
+      expect(
+        db.prepare("SELECT COUNT(*) AS count FROM events WHERE type = 'run.terminal'").get(),
+      ).toEqual({ count: 1 });
+      expect(
+        db.prepare("SELECT payload_json FROM events WHERE type = 'run.terminal'").get(),
+      ).toEqual(expect.objectContaining({ payload_json: expect.stringContaining('"ABORTED"') }));
     } finally {
       closeDb(db);
     }
