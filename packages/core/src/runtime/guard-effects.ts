@@ -1,9 +1,11 @@
 import { parseTrustedCheckpointActor } from '../feedback/checkpoint.js';
+import { appendWorkflowEvent, workflowEventFromRow } from '../events/append.js';
+import { EventRowSchema } from '../workspace/dao/events.js';
 import type { Db } from '../workspace/db.js';
 import { canonicalJson, deepFreeze, sha256Id } from '../workflow/canonical-json.js';
 
 import type { AttemptLease, RunLease } from './lease.js';
-import { withAttemptLeaseFence } from './lease.js';
+import { withAttemptLeaseFence, withRunLeaseFence } from './lease.js';
 
 export const GUARD_PHASES = [
   'run.preflight',
@@ -373,6 +375,116 @@ export interface GuardDecisionRecord {
   readonly createdAt: string;
 }
 
+export interface RouteGuardDecisionRecord {
+  readonly id: string;
+  readonly runId: string;
+  readonly phase: 'route.before-approval';
+  readonly decision: GuardDisposition;
+  readonly idempotencyKey: string;
+  readonly payloadDigest: string;
+  readonly policySnapshotHash: string;
+  readonly reasonCode: string;
+  readonly detail: unknown;
+  readonly createdAt: string;
+}
+
+export interface RouteApprovalIntent {
+  readonly kind: 'route-approval-intent';
+  readonly runId: string;
+  readonly guardDecisionId: string;
+  readonly routeSetId: string;
+  readonly requestedProfileId: string;
+  readonly payloadDigest: string;
+  readonly policySnapshotHash: string;
+  readonly checkpointKind: 'model-route-approval';
+  readonly message: string;
+  readonly allowedResponses: readonly ['approve', 'reject'];
+  readonly approvalSnapshotHash: string;
+}
+
+export type RouteGuardEvaluation =
+  | { readonly kind: 'decision'; readonly decision: RouteGuardDecisionRecord }
+  | {
+      readonly kind: 'approval-required';
+      readonly decision: RouteGuardDecisionRecord;
+      readonly intent: RouteApprovalIntent;
+    };
+
+export interface EvaluateRouteGuardInput {
+  readonly registry: GuardRegistry;
+  readonly context: RouteBeforeApprovalGuardContext;
+  readonly schedulerLease: RunLease;
+  readonly executionId: string;
+  readonly workflowVersionId: string;
+  readonly irHash: string;
+  readonly idempotencyKey: string;
+  readonly payloadDigest: string;
+  readonly policySnapshotHash: string;
+  readonly now: string;
+}
+
+/** Route selection is owned by the run scheduler, before any node attempt. */
+export async function evaluateRouteGuard(
+  db: Db,
+  input: EvaluateRouteGuardInput,
+): Promise<RouteGuardEvaluation> {
+  assertRouteGuardInput(input);
+  const now = normalizeTimestamp(input.now, 'route guard now');
+  const context = normalizeGuardContext(input.context);
+  if (context.phase !== 'route.before-approval') {
+    throw new GuardEffectError('INVALID_ARGUMENT', 'route guard context phase changed');
+  }
+
+  const replay = withRunLeaseFence(db, { lease: input.schedulerLease, now }, () => {
+    assertRunIdentity(db, input);
+    const existing = readGuardByIdempotencyKey(db, input.idempotencyKey);
+    if (!existing) return null;
+    assertRouteGuardReplay(existing, input, context);
+    assertGuardDecisionEvent(db, existing, context);
+    return routeGuardEvaluationFromRow(existing);
+  });
+  if (replay) return replay;
+
+  const aggregate = await evaluateRegistry(input.registry, context);
+  const detailJson = canonicalJson({
+    runLeaseEpoch: input.schedulerLease.epoch,
+    ...guardAuditDetail(context, aggregate),
+  });
+
+  return withRunLeaseFence(db, { lease: input.schedulerLease, now }, () => {
+    assertRunIdentity(db, input);
+    const raced = readGuardByIdempotencyKey(db, input.idempotencyKey);
+    if (raced) {
+      assertRouteGuardReplay(raced, input, context);
+      assertGuardDecisionEvent(db, raced, context);
+      return routeGuardEvaluationFromRow(raced);
+    }
+    const decisionId = deterministicId('guard', input.idempotencyKey);
+    db.prepare(
+      `INSERT INTO guard_decisions
+         (id, run_id, node_run_id, attempt_id, invocation_id, phase, decision,
+          idempotency_key, payload_digest, policy_snapshot_hash,
+          capability_lease_id, capability_lease_generation, reason_code,
+          detail_json, created_at)
+       VALUES (?, ?, NULL, NULL, NULL, 'route.before-approval', ?, ?, ?, ?,
+               NULL, NULL, ?, ?, ?)`,
+    ).run(
+      decisionId,
+      input.schedulerLease.runId,
+      aggregate.decision,
+      input.idempotencyKey,
+      input.payloadDigest,
+      input.policySnapshotHash,
+      aggregate.reasonCode,
+      detailJson,
+      now,
+    );
+    const row = readGuardRequired(db, decisionId);
+    appendGuardDecisionEvent(db, row, context, now);
+    return routeGuardEvaluationFromRow(row);
+  });
+}
+
 export interface ApprovalIntent {
   readonly kind: 'approval-intent';
   readonly runId: string;
@@ -436,6 +548,7 @@ export async function evaluateGuard<P extends GuardPhase>(
         true,
       );
     }
+    assertGuardDecisionEvent(db, existing, context);
     return guardEvaluationFromRow(existing);
   });
   if (replay) return replay;
@@ -443,10 +556,7 @@ export async function evaluateGuard<P extends GuardPhase>(
   const aggregate = await evaluateRegistry(input.registry, context);
   const detailJson = canonicalJson({
     attemptLeaseEpoch: input.attemptLease.epoch,
-    context,
-    contextDigest: guardContextDigest(context),
-    policies: aggregate.traces,
-    approval: aggregate.approval ?? null,
+    ...guardAuditDetail(context, aggregate),
   });
 
   return withAttemptLeaseFence(db, { lease: input.attemptLease, now }, () => {
@@ -466,6 +576,7 @@ export async function evaluateGuard<P extends GuardPhase>(
     const raced = readGuardByIdempotencyKey(db, input.idempotencyKey);
     if (raced) {
       assertGuardReplay(raced, input, context.phase);
+      assertGuardDecisionEvent(db, raced, context);
       return guardEvaluationFromRow(raced);
     }
 
@@ -494,7 +605,9 @@ export async function evaluateGuard<P extends GuardPhase>(
       detailJson,
       now,
     );
-    return guardEvaluationFromRow(readGuardRequired(db, decisionId));
+    const row = readGuardRequired(db, decisionId);
+    appendGuardDecisionEvent(db, row, context, now);
+    return guardEvaluationFromRow(row);
   });
 }
 
@@ -509,6 +622,93 @@ export interface ApprovalGrantRecord {
   readonly actor: unknown;
   readonly grantedAt: string;
   readonly revokedAt: string | null;
+}
+
+export interface RouteApprovalGrantRecord {
+  readonly id: string;
+  readonly checkpointId: string;
+  readonly guardDecisionId: string;
+  readonly runId: string;
+  readonly routeSetId: string;
+  readonly payloadDigest: string;
+  readonly policySnapshotHash: string;
+  readonly allowedResponse: 'approve';
+  readonly actor: unknown;
+  readonly grantedAt: string;
+  readonly revokedAt: string | null;
+}
+
+export interface MaterializeRouteApprovalGrantInput {
+  readonly grantId: string;
+  readonly intent: RouteApprovalIntent;
+  readonly checkpointId: string;
+  readonly schedulerLease: RunLease;
+  readonly grantedAt: string;
+}
+
+/** Bind an approved run-owned model route without inventing a node capability. */
+export function materializeRouteApprovalGrant(
+  db: Db,
+  input: MaterializeRouteApprovalGrantInput,
+): RouteApprovalGrantRecord {
+  assertNonEmpty(input.grantId, 'route approval grant id');
+  assertNonEmpty(input.checkpointId, 'route approval checkpoint id');
+  assertRunLeaseRef(input.schedulerLease);
+  const grantedAt = normalizeTimestamp(input.grantedAt, 'route approval grantedAt');
+  if (input.intent.runId !== input.schedulerLease.runId) {
+    throw new GuardEffectError('APPROVAL_INVALID', 'route intent belongs to another run');
+  }
+
+  return withRunLeaseFence(db, { lease: input.schedulerLease, now: grantedAt }, () => {
+    const decision = readGuardRequired(db, input.intent.guardDecisionId);
+    assertRouteIntentMatchesDecision(input.intent, decision, input.schedulerLease, input.grantId);
+    const checkpoint = readCheckpointApproval(db, input.checkpointId);
+    assertRouteCheckpointApprovalEvidence(checkpoint, input.intent, input.grantId);
+
+    const existing = readApprovalById(db, input.grantId);
+    if (existing) {
+      assertRouteApprovalReplay(existing, input, checkpoint);
+      return freezeRouteApproval(existing, input.intent);
+    }
+    if (checkpoint.approval_grant_id !== null) {
+      throw new GuardEffectError(
+        'IDEMPOTENCY_CONFLICT',
+        'route checkpoint is already bound to another approval grant',
+      );
+    }
+
+    db.prepare(
+      `INSERT INTO approval_grants
+         (id, checkpoint_id, guard_decision_id, capability_lease_id,
+          capability_lease_generation, payload_digest, policy_snapshot_hash,
+          allowed_response, actor_json, granted_at)
+       VALUES (?, ?, ?, NULL, NULL, ?, ?, 'approve', ?, ?)`,
+    ).run(
+      input.grantId,
+      input.checkpointId,
+      input.intent.guardDecisionId,
+      input.intent.payloadDigest,
+      input.intent.policySnapshotHash,
+      checkpoint.actor_json,
+      grantedAt,
+    );
+    const guardUpdate = db
+      .prepare(
+        `UPDATE guard_decisions SET approval_grant_id = ?
+         WHERE id = ? AND approval_grant_id IS NULL`,
+      )
+      .run(input.grantId, input.intent.guardDecisionId);
+    const checkpointUpdate = db
+      .prepare(
+        `UPDATE checkpoints SET approval_grant_id = ?
+         WHERE id = ? AND approval_grant_id IS NULL`,
+      )
+      .run(input.grantId, input.checkpointId);
+    if (guardUpdate.changes !== 1 || checkpointUpdate.changes !== 1) {
+      throw new GuardEffectError('IDEMPOTENCY_CONFLICT', 'route approval binding lost its CAS');
+    }
+    return freezeRouteApproval(readApprovalRequired(db, input.grantId), input.intent);
+  });
 }
 
 export interface MaterializeApprovalGrantInput {
@@ -737,7 +937,7 @@ export async function prepareEffect(
     const existing = readEffectByKeyOrId(db, input.effectKey, input.receiptId);
     if (!existing) return null;
     assertEffectReplay(existing, input, request);
-    return effectReplayResult(existing);
+    return effectReplayResult(db, existing);
   });
   if (replay) return replay;
 
@@ -784,7 +984,7 @@ export async function prepareEffect(
     const raced = readEffectByKeyOrId(db, input.effectKey, input.receiptId);
     if (raced) {
       assertEffectReplay(raced, input, request);
-      return effectReplayResult(raced);
+      return effectReplayResult(db, raced);
     }
 
     const capability = readCapabilityRequired(db, input.capability.leaseId);
@@ -848,6 +1048,13 @@ export async function prepareEffect(
       now,
     );
     const receipt = freezeEffect(readEffectRequired(db, input.receiptId));
+    appendEffectStateEvent(
+      db,
+      readEffectRequired(db, input.receiptId),
+      status === 'DENIED' ? 'effect.denied' : 'effect.prepared',
+      status === 'DENIED' ? decision.reason_code : null,
+      now,
+    );
     if (status === 'DENIED') return { kind: 'denied', decision: evaluated.decision, receipt };
     const dispatch = mintDispatchPermit(receipt, input.attemptLease, request);
     return { kind: 'prepared', receipt, dispatch };
@@ -940,7 +1147,9 @@ export async function dispatchPreparedEffect(
                reconciliation_json = ?
            WHERE id = ? AND status = 'PREPARED'`,
       ).run(now, now, canonicalJson({ reasonCode: authorization.reasonCode }), receipt.id);
-      return { denied: freezeEffect(readEffectRequired(db, receipt.id)) } as const;
+      const denied = readEffectRequired(db, receipt.id);
+      appendEffectStateEvent(db, denied, 'effect.denied', authorization.reasonCode, now);
+      return { denied: freezeEffect(denied) } as const;
     }
     return { receipt: freezeEffect(receipt) } as const;
   });
@@ -990,6 +1199,17 @@ export async function dispatchPreparedEffect(
       );
     }
     const receipt = freezeEffect(result);
+    appendEffectStateEvent(
+      db,
+      result,
+      result.status === 'COMMITTED'
+        ? 'effect.committed'
+        : result.status === 'FAILED'
+          ? 'effect.failed'
+          : 'effect.uncertain',
+      externalOutcomeReason(normalized),
+      completedAt,
+    );
     if (receipt.status === 'COMMITTED') return { kind: 'committed', receipt };
     if (receipt.status === 'FAILED') return { kind: 'failed', receipt };
     return { kind: 'uncertain', receipt };
@@ -1063,7 +1283,7 @@ interface ApprovalRow {
   readonly checkpoint_id: string;
   readonly guard_decision_id: string | null;
   readonly capability_lease_id: string | null;
-  readonly capability_lease_generation: number;
+  readonly capability_lease_generation: number | null;
   readonly payload_digest: string;
   readonly policy_snapshot_hash: string;
   readonly allowed_response: string;
@@ -1126,6 +1346,81 @@ interface RegistryAggregate {
   readonly reasonCode: string;
   readonly traces: readonly PolicyTrace[];
   readonly approval?: GuardApprovalMetadata;
+}
+
+export interface RunPreflightGuardDecision {
+  readonly kind: 'run-preflight-decision';
+  readonly id: string;
+  readonly phase: 'run.preflight';
+  readonly decision: 'allow' | 'deny';
+  readonly idempotencyKey: string;
+  readonly payloadDigest: string;
+  readonly policySnapshotHash: string;
+  readonly workflowVersionId: string;
+  readonly irHash: string;
+  readonly reasonCode: string;
+  readonly detail: unknown;
+  readonly createdAt: string;
+  readonly receiptHash: `sha256:${string}`;
+}
+
+export interface EvaluateRunPreflightGuardInput {
+  readonly registry: GuardRegistry;
+  readonly context: RunPreflightGuardContext;
+  readonly idempotencyKey: string;
+  readonly payloadDigest: string;
+  readonly policySnapshotHash: string;
+  readonly now: string;
+}
+
+/**
+ * Preflight has no durable run/node owner. It therefore cannot create a
+ * checkpoint or write the runtime ledger. The returned canonical receipt is
+ * pinned by the caller when (and only when) a run is later created.
+ */
+export async function evaluateRunPreflightGuard(
+  input: EvaluateRunPreflightGuardInput,
+): Promise<RunPreflightGuardDecision> {
+  if (!(input.registry instanceof GuardRegistry)) {
+    throw new GuardEffectError('INVALID_ARGUMENT', 'guard registry is invalid');
+  }
+  assertNonEmpty(input.idempotencyKey, 'preflight idempotency key');
+  assertNonEmpty(input.payloadDigest, 'preflight payload digest');
+  assertNonEmpty(input.policySnapshotHash, 'preflight policy snapshot hash');
+  const createdAt = normalizeTimestamp(input.now, 'preflight time');
+  const context = normalizeGuardContext(input.context);
+  if (context.phase !== 'run.preflight') {
+    throw new GuardEffectError('INVALID_ARGUMENT', 'preflight requires run.preflight context');
+  }
+  const aggregate = await evaluateRegistry(input.registry, context);
+  const body = {
+    kind: 'run-preflight-decision' as const,
+    id: deterministicId(
+      'preflight-guard',
+      sha256Id(
+        canonicalJson({
+          idempotencyKey: input.idempotencyKey,
+          payloadDigest: input.payloadDigest,
+          policySnapshotHash: input.policySnapshotHash,
+          context,
+        }),
+      ),
+    ),
+    phase: 'run.preflight' as const,
+    decision: aggregate.decision === 'allow' ? ('allow' as const) : ('deny' as const),
+    idempotencyKey: input.idempotencyKey,
+    payloadDigest: input.payloadDigest,
+    policySnapshotHash: input.policySnapshotHash,
+    workflowVersionId: context.workflowVersionId,
+    irHash: context.irHash,
+    reasonCode: aggregate.reasonCode,
+    detail: guardAuditDetail(context, aggregate),
+    createdAt,
+  };
+  return deepFreeze({
+    ...body,
+    receiptHash: sha256Id(`beaver.run-preflight-decision/v1\0${canonicalJson(body)}`),
+  });
 }
 
 interface NormalizedExternalOutcome {
@@ -1228,6 +1523,23 @@ async function evaluateRegistry(
   return { decision: 'allow', reasonCode: 'guard.all-allow', traces };
 }
 
+function guardAuditDetail(context: GuardContext, aggregate: RegistryAggregate) {
+  return {
+    context,
+    contextDigest: guardContextDigest(context),
+    policies: aggregate.traces.map((trace) => ({
+      policyId: trace.policyId,
+      decision: trace.decision,
+      reasonCode: trace.reasonCode,
+      ...(trace.approval === undefined ? {} : { approval: trace.approval }),
+      ...(trace.detail === undefined
+        ? {}
+        : { detailDigest: sha256Id(`beaver.guard-detail/v1\0${canonicalJson(trace.detail)}`) }),
+    })),
+    approval: aggregate.approval ?? null,
+  };
+}
+
 const GUARD_TIMEOUT = Symbol('guard-timeout');
 
 async function callWithTimeout(work: () => unknown | Promise<unknown>, timeoutMs: number) {
@@ -1315,6 +1627,75 @@ function guardEvaluationFromRow(row: GuardRow): GuardEvaluation {
     decision,
     intent: approvalIntent(decision, approvalMetadataFromDecision(decision)),
   };
+}
+
+function routeGuardEvaluationFromRow(row: GuardRow): RouteGuardEvaluation {
+  const decision = freezeRouteGuard(row);
+  if (decision.decision !== 'approval-required') return { kind: 'decision', decision };
+  return {
+    kind: 'approval-required',
+    decision,
+    intent: routeApprovalIntent(decision, approvalMetadataFromRouteDecision(decision)),
+  };
+}
+
+function routeApprovalIntent(
+  decision: RouteGuardDecisionRecord,
+  approval: GuardApprovalMetadata,
+): RouteApprovalIntent {
+  if (approval.checkpointKind !== 'model-route-approval') {
+    throw new GuardEffectError('STATE_INVALID', 'route approval requires model-route checkpoint');
+  }
+  const detail = decision.detail;
+  if (!isPlainRecord(detail) || !isPlainRecord(detail.context)) {
+    throw new GuardEffectError('STATE_INVALID', 'route decision is missing context');
+  }
+  const context = detail.context;
+  if (
+    context.phase !== 'route.before-approval' ||
+    typeof context.routeSetId !== 'string' ||
+    typeof context.requestedProfileId !== 'string'
+  ) {
+    throw new GuardEffectError('STATE_INVALID', 'route decision context is malformed');
+  }
+  const base = {
+    kind: 'route-approval-intent' as const,
+    runId: decision.runId,
+    guardDecisionId: decision.id,
+    routeSetId: context.routeSetId,
+    requestedProfileId: context.requestedProfileId,
+    payloadDigest: decision.payloadDigest,
+    policySnapshotHash: decision.policySnapshotHash,
+    checkpointKind: 'model-route-approval' as const,
+    message: approval.message,
+    allowedResponses: approval.allowedResponses,
+  };
+  return deepFreeze({
+    ...base,
+    approvalSnapshotHash: sha256Id(`beaver.route-approval-intent/v1\0${canonicalJson(base)}`),
+  });
+}
+
+function approvalMetadataFromRouteDecision(
+  decision: RouteGuardDecisionRecord,
+): GuardApprovalMetadata {
+  if (!isPlainRecord(decision.detail) || !isPlainRecord(decision.detail.approval)) {
+    throw new GuardEffectError('STATE_INVALID', 'route approval decision has no metadata');
+  }
+  const approval = decision.detail.approval;
+  if (
+    approval.checkpointKind !== 'model-route-approval' ||
+    typeof approval.message !== 'string' ||
+    approval.message.trim().length === 0 ||
+    !isExactApprovalResponses(approval.allowedResponses)
+  ) {
+    throw new GuardEffectError('STATE_INVALID', 'route approval metadata is malformed');
+  }
+  return deepFreeze({
+    checkpointKind: 'model-route-approval',
+    message: approval.message,
+    allowedResponses: ['approve', 'reject'] as const,
+  });
 }
 
 function approvalIntent(
@@ -1418,6 +1799,59 @@ function assertCheckpointApprovalEvidence(
     parseTrustedCheckpointActor(parseJson(checkpoint.actor_json));
   } catch {
     throw new GuardEffectError('APPROVAL_INVALID', 'checkpoint actor attestation is malformed');
+  }
+}
+
+function assertRouteCheckpointApprovalEvidence(
+  checkpoint: CheckpointApprovalRow,
+  intent: RouteApprovalIntent,
+  expectedGrantId: string,
+): void {
+  if (
+    checkpoint.run_id !== intent.runId ||
+    checkpoint.kind !== 'model-route-approval' ||
+    checkpoint.prompt !== intent.message ||
+    checkpoint.runtime_schema_version !== 'beaver.runtime/v1' ||
+    checkpoint.status !== 'answered' ||
+    checkpoint.lifecycle_state !== 'DECIDED' ||
+    checkpoint.owner_kind !== 'run' ||
+    checkpoint.owner_id !== intent.runId ||
+    checkpoint.node_run_id !== null ||
+    checkpoint.effect_id !== null ||
+    checkpoint.generation === null ||
+    !Number.isSafeInteger(checkpoint.generation) ||
+    checkpoint.generation < 0 ||
+    checkpoint.payload_digest !== intent.approvalSnapshotHash ||
+    checkpoint.approved_snapshot_hash !== intent.approvalSnapshotHash ||
+    checkpoint.response !== 'approve' ||
+    checkpoint.actor_json === null ||
+    checkpoint.decision_json === null ||
+    checkpoint.allowed_responses_json === null ||
+    (checkpoint.approval_grant_id !== null && checkpoint.approval_grant_id !== expectedGrantId)
+  ) {
+    throw new GuardEffectError(
+      'APPROVAL_INVALID',
+      'checkpoint is not the exact decided approval for this route intent',
+    );
+  }
+  const decision = parseJson(checkpoint.decision_json);
+  const allowed = parseJson(checkpoint.allowed_responses_json);
+  if (
+    !isPlainRecord(decision) ||
+    Object.keys(decision).length !== 2 ||
+    decision.kind !== 'selection' ||
+    decision.value !== 'approve' ||
+    !isPlainRecord(allowed) ||
+    allowed.schemaVersion !== 'beaver.checkpoint-response/v1' ||
+    allowed.kind !== 'selection-or-comment' ||
+    !isExactApprovalResponses(allowed.values)
+  ) {
+    throw new GuardEffectError('APPROVAL_INVALID', 'route checkpoint decision is malformed');
+  }
+  try {
+    parseTrustedCheckpointActor(parseJson(checkpoint.actor_json));
+  } catch {
+    throw new GuardEffectError('APPROVAL_INVALID', 'route checkpoint actor is malformed');
   }
 }
 
@@ -1757,12 +2191,46 @@ function mintDispatchPermit(
   return dispatch;
 }
 
-function effectReplayResult(row: EffectRow): PrepareEffectResult {
+function effectReplayResult(db: Db, row: EffectRow): PrepareEffectResult {
+  assertEffectStateEvent(db, row);
   const receipt = freezeEffect(row);
   if (receipt.status === 'PREPARED' || receipt.status === 'UNCERTAIN') {
     return { kind: 'reconciliation-required', receipt };
   }
   return { kind: 'replayed', receipt };
+}
+
+function assertEffectStateEvent(db: Db, row: EffectRow): void {
+  const expected =
+    row.status === 'PREPARED'
+      ? 'effect.prepared'
+      : row.status === 'COMMITTED'
+        ? 'effect.committed'
+        : row.status === 'FAILED'
+          ? 'effect.failed'
+          : row.status === 'DENIED'
+            ? 'effect.denied'
+            : row.status === 'UNCERTAIN'
+              ? 'effect.uncertain'
+              : null;
+  if (expected === null) return;
+  const stateEvents = db
+    .prepare(
+      `SELECT type FROM events
+       WHERE run_id = ? AND attempt_id = ?
+         AND json_extract(payload_json, '$.payload.effectId') = ?
+         AND type LIKE 'effect.%'
+       ORDER BY id`,
+    )
+    .all(row.run_id, row.attempt_id, row.id) as Array<{ type: string }>;
+  const terminal = stateEvents.at(-1)?.type;
+  if (
+    terminal !== expected ||
+    stateEvents.filter((event) => event.type === expected).length !== 1 ||
+    (row.status !== 'DENIED' && stateEvents[0]?.type !== 'effect.prepared')
+  ) {
+    throw new GuardEffectError('STATE_INVALID', 'effect event history does not match receipt');
+  }
 }
 
 function assertPrepareEffectInput(input: PrepareEffectInput): void {
@@ -1776,12 +2244,41 @@ function assertPrepareEffectInput(input: PrepareEffectInput): void {
   }
 }
 
+function assertRouteGuardInput(input: EvaluateRouteGuardInput): void {
+  if (!(input.registry instanceof GuardRegistry)) {
+    throw new GuardEffectError('INVALID_ARGUMENT', 'guard registry is invalid');
+  }
+  assertRunLeaseRef(input.schedulerLease);
+  validateGuardContext(input.context);
+  if (input.context.phase !== 'route.before-approval') {
+    throw new GuardEffectError('INVALID_ARGUMENT', 'route guard requires route context');
+  }
+  assertNonEmpty(input.executionId, 'route execution id');
+  assertNonEmpty(input.workflowVersionId, 'route workflow version id');
+  assertNonEmpty(input.irHash, 'route workflow IR hash');
+  assertNonEmpty(input.idempotencyKey, 'route guard idempotency key');
+  assertNonEmpty(input.payloadDigest, 'route guard payload digest');
+  assertNonEmpty(input.policySnapshotHash, 'route guard policy snapshot hash');
+}
+
 function assertGuardInput<P extends GuardPhase>(input: EvaluateGuardInput<P>): void {
   if (!(input.registry instanceof GuardRegistry)) {
     throw new GuardEffectError('INVALID_ARGUMENT', 'guard registry is invalid');
   }
   if (!isGuardPhase(input.context.phase)) {
     throw new GuardEffectError('INVALID_ARGUMENT', 'guard context phase is invalid');
+  }
+  if (input.context.phase === 'run.preflight') {
+    throw new GuardEffectError(
+      'INVALID_ARGUMENT',
+      'run.preflight has no attempt owner; use evaluateRunPreflightGuard',
+    );
+  }
+  if (input.context.phase === 'route.before-approval') {
+    throw new GuardEffectError(
+      'INVALID_ARGUMENT',
+      'route.before-approval has no attempt owner; use evaluateRouteGuard',
+    );
   }
   validateGuardContext(input.context);
   assertNonEmpty(input.idempotencyKey, 'guard idempotency key');
@@ -1902,6 +2399,303 @@ function assertGuardReplay<P extends GuardPhase>(
   }
 }
 
+function assertRunIdentity(db: Db, input: EvaluateRouteGuardInput): void {
+  const row = db
+    .prepare(
+      `SELECT execution_id, workflow_version_id, ir_hash, runtime_schema_version
+       FROM runs WHERE id = ?`,
+    )
+    .get(input.schedulerLease.runId) as
+    | {
+        execution_id: string | null;
+        workflow_version_id: string | null;
+        ir_hash: string | null;
+        runtime_schema_version: string;
+      }
+    | undefined;
+  if (
+    !row ||
+    row.runtime_schema_version !== 'beaver.runtime/v1' ||
+    row.execution_id !== input.executionId ||
+    row.workflow_version_id !== input.workflowVersionId ||
+    row.ir_hash !== input.irHash
+  ) {
+    throw new GuardEffectError('IDENTITY_MISMATCH', 'route guard runtime identity changed');
+  }
+}
+
+function assertRouteGuardReplay(
+  row: GuardRow,
+  input: EvaluateRouteGuardInput,
+  context: RouteBeforeApprovalGuardContext,
+): void {
+  const detail = parseJson(row.detail_json);
+  const epoch = isPlainRecord(detail) ? detail.runLeaseEpoch : undefined;
+  if (
+    row.run_id !== input.schedulerLease.runId ||
+    row.node_run_id !== null ||
+    row.attempt_id !== null ||
+    row.invocation_id !== null ||
+    row.phase !== 'route.before-approval' ||
+    row.payload_digest !== input.payloadDigest ||
+    row.policy_snapshot_hash !== input.policySnapshotHash ||
+    row.capability_lease_id !== null ||
+    row.capability_lease_generation !== null ||
+    epoch !== input.schedulerLease.epoch ||
+    guardDecisionContextDigest(row) !== guardContextDigest(context)
+  ) {
+    throw new GuardEffectError(
+      'IDEMPOTENCY_CONFLICT',
+      'route guard idempotency key is bound to another run or snapshot',
+    );
+  }
+}
+
+function appendGuardDecisionEvent(
+  db: Db,
+  row: GuardRow,
+  context: GuardContext,
+  occurredAt: string,
+): void {
+  const runtime = db
+    .prepare(
+      `SELECT execution_id, workflow_version_id, ir_hash, runtime_schema_version
+       FROM runs WHERE id = ?`,
+    )
+    .get(row.run_id) as
+    | {
+        execution_id: string | null;
+        workflow_version_id: string | null;
+        ir_hash: string | null;
+        runtime_schema_version: string;
+      }
+    | undefined;
+  if (
+    !runtime ||
+    runtime.runtime_schema_version !== 'beaver.runtime/v1' ||
+    runtime.execution_id === null ||
+    runtime.workflow_version_id === null ||
+    runtime.ir_hash === null
+  ) {
+    throw new GuardEffectError('IDENTITY_MISMATCH', 'guard run has no v1 event identity');
+  }
+
+  let node:
+    | { logicalKey: string; nodeRunId: string; attemptId: string; ordinal: number }
+    | undefined;
+  if (row.node_run_id !== null || row.attempt_id !== null) {
+    if (row.node_run_id === null || row.attempt_id === null) {
+      throw new GuardEffectError('STATE_INVALID', 'guard has a partial node attempt identity');
+    }
+    const identity = db
+      .prepare(
+        `SELECT node.node_key, attempt.ordinal
+         FROM node_runs AS node
+         JOIN node_attempts AS attempt ON attempt.node_run_id = node.id
+         WHERE node.id = ? AND attempt.id = ? AND node.run_id = ?`,
+      )
+      .get(row.node_run_id, row.attempt_id, row.run_id) as
+      | { node_key: string; ordinal: number }
+      | undefined;
+    if (!identity) {
+      throw new GuardEffectError('IDENTITY_MISMATCH', 'guard node attempt identity is missing');
+    }
+    node = {
+      logicalKey: identity.node_key,
+      nodeRunId: row.node_run_id,
+      attemptId: row.attempt_id,
+      ordinal: identity.ordinal,
+    };
+  }
+
+  appendWorkflowEvent(
+    db,
+    {
+      specVersion: 'beaver.event/v1',
+      type: 'guard.decided',
+      occurredAt,
+      executionId: runtime.execution_id,
+      runId: row.run_id,
+      workflowVersionId: runtime.workflow_version_id,
+      irHash: runtime.ir_hash,
+      ...(node === undefined ? {} : { node }),
+      correlation:
+        context.phase === 'route.before-approval' ? { routeSetId: context.routeSetId } : {},
+      source: 'runtime:guard',
+      payload: {
+        guardDecisionId: row.id,
+        phase: row.phase,
+        decision: row.decision,
+        payloadDigest: row.payload_digest,
+        policySnapshotHash: row.policy_snapshot_hash,
+      },
+    },
+    { project: () => undefined },
+  );
+}
+
+function assertGuardDecisionEvent(db: Db, row: GuardRow, context: GuardContext): void {
+  const rows = db
+    .prepare(
+      `SELECT * FROM events
+       WHERE run_id = ? AND type = 'guard.decided'
+         AND json_extract(payload_json, '$.payload.guardDecisionId') = ?
+       ORDER BY id`,
+    )
+    .all(row.run_id, row.id)
+    .map((event) => EventRowSchema.parse(event));
+  if (rows.length !== 1) {
+    throw new GuardEffectError('STATE_INVALID', 'guard decision event is missing or duplicated');
+  }
+  let event;
+  try {
+    event = workflowEventFromRow(rows[0]!);
+  } catch {
+    throw new GuardEffectError('STATE_INVALID', 'guard decision event is malformed');
+  }
+  const expectedCorrelation =
+    context.phase === 'route.before-approval' ? { routeSetId: context.routeSetId } : {};
+  if (
+    event.source !== 'runtime:guard' ||
+    event.occurredAt !== row.created_at ||
+    canonicalJson(event.correlation) !== canonicalJson(expectedCorrelation) ||
+    canonicalJson(event.payload) !==
+      canonicalJson({
+        guardDecisionId: row.id,
+        phase: row.phase,
+        decision: row.decision,
+        payloadDigest: row.payload_digest,
+        policySnapshotHash: row.policy_snapshot_hash,
+      })
+  ) {
+    throw new GuardEffectError('STATE_INVALID', 'guard decision event identity does not match');
+  }
+}
+
+type EffectStateEventType =
+  | 'effect.prepared'
+  | 'effect.committed'
+  | 'effect.failed'
+  | 'effect.denied'
+  | 'effect.uncertain';
+
+function appendEffectStateEvent(
+  db: Db,
+  row: EffectRow,
+  type: EffectStateEventType,
+  reasonCode: string | null,
+  occurredAt: string,
+): void {
+  if (!row.guard_decision_id) {
+    throw new GuardEffectError('STATE_INVALID', 'effect receipt has no guard decision');
+  }
+  const runtime = db
+    .prepare(
+      `SELECT run.execution_id, run.workflow_version_id, run.ir_hash,
+              run.runtime_schema_version, node.node_key, attempt.ordinal
+       FROM runs AS run
+       JOIN node_runs AS node ON node.run_id = run.id
+       JOIN node_attempts AS attempt ON attempt.node_run_id = node.id
+       WHERE run.id = ? AND node.id = ? AND attempt.id = ?`,
+    )
+    .get(row.run_id, row.node_run_id, row.attempt_id) as
+    | {
+        execution_id: string | null;
+        workflow_version_id: string | null;
+        ir_hash: string | null;
+        runtime_schema_version: string;
+        node_key: string;
+        ordinal: number;
+      }
+    | undefined;
+  if (
+    !runtime ||
+    runtime.runtime_schema_version !== 'beaver.runtime/v1' ||
+    runtime.execution_id === null ||
+    runtime.workflow_version_id === null ||
+    runtime.ir_hash === null
+  ) {
+    throw new GuardEffectError('IDENTITY_MISMATCH', 'effect has no v1 event identity');
+  }
+
+  const prepared = db
+    .prepare(
+      `SELECT id FROM events
+       WHERE run_id = ? AND attempt_id = ? AND type = 'effect.prepared'
+         AND json_extract(payload_json, '$.payload.effectId') = ?
+       ORDER BY id`,
+    )
+    .all(row.run_id, row.attempt_id, row.id) as Array<{ id: number }>;
+  const guard = db
+    .prepare(
+      `SELECT id FROM events
+       WHERE run_id = ? AND type = 'guard.decided'
+         AND json_extract(payload_json, '$.payload.guardDecisionId') = ?
+       ORDER BY id`,
+    )
+    .all(row.run_id, row.guard_decision_id) as Array<{ id: number }>;
+  if (guard.length !== 1 || prepared.length > 1) {
+    throw new GuardEffectError('STATE_INVALID', 'effect causation event is missing or duplicated');
+  }
+  const cause = type === 'effect.prepared' ? guard[0]!.id : (prepared[0]?.id ?? guard[0]!.id);
+  if (type !== 'effect.prepared' && type !== 'effect.denied' && prepared.length !== 1) {
+    throw new GuardEffectError('STATE_INVALID', 'terminal effect has no prepared event');
+  }
+
+  const base = {
+    effectId: row.id,
+    effectKey: row.effect_key,
+    requestDigest: row.request_digest,
+  };
+  const payload =
+    type === 'effect.committed'
+      ? { ...base, resultDigest: row.result_digest!, externalId: row.external_id }
+      : type === 'effect.failed'
+        ? { ...base, failureCode: reasonCode ?? 'effect.failed', externalId: row.external_id }
+        : type === 'effect.denied'
+          ? { ...base, reasonCode: reasonCode ?? 'effect.denied' }
+          : type === 'effect.uncertain'
+            ? { ...base, reason: reasonCode ?? 'effect.uncertain', externalId: row.external_id }
+            : { ...base, guardDecisionId: row.guard_decision_id };
+  if (type === 'effect.committed' && !row.result_digest) {
+    throw new GuardEffectError('STATE_INVALID', 'committed effect has no result digest');
+  }
+
+  appendWorkflowEvent(
+    db,
+    {
+      specVersion: 'beaver.event/v1',
+      type,
+      occurredAt,
+      executionId: runtime.execution_id,
+      runId: row.run_id,
+      workflowVersionId: runtime.workflow_version_id,
+      irHash: runtime.ir_hash,
+      node: {
+        logicalKey: runtime.node_key,
+        nodeRunId: row.node_run_id,
+        attemptId: row.attempt_id,
+        ordinal: runtime.ordinal,
+      },
+      correlation: { causationEventId: cause, effectKey: row.effect_key },
+      source: 'runtime:effect',
+      payload,
+    },
+    { project: () => undefined },
+  );
+}
+
+function externalOutcomeReason(outcome: NormalizedExternalOutcome): string | null {
+  if (outcome.uncertaintyReason !== null) return outcome.uncertaintyReason;
+  if (
+    isPlainRecord(outcome.reconciliation) &&
+    typeof outcome.reconciliation.reasonCode === 'string'
+  ) {
+    return outcome.reconciliation.reasonCode;
+  }
+  return null;
+}
+
 function assertEffectReplay(
   row: EffectRow,
   input: PrepareEffectInput,
@@ -2013,6 +2807,26 @@ function assertIntentMatchesDecision(
   }
 }
 
+function assertRouteIntentMatchesDecision(
+  intent: RouteApprovalIntent,
+  decision: GuardRow,
+  schedulerLease: RunLease,
+  expectedGrantId: string,
+): void {
+  const frozen = freezeRouteGuard(decision);
+  const expected = routeApprovalIntent(frozen, approvalMetadataFromRouteDecision(frozen));
+  if (
+    intent.kind !== 'route-approval-intent' ||
+    intent.runId !== schedulerLease.runId ||
+    decision.decision !== 'approval-required' ||
+    decision.run_id !== intent.runId ||
+    (decision.approval_grant_id !== null && decision.approval_grant_id !== expectedGrantId) ||
+    canonicalJson(intent) !== canonicalJson(expected)
+  ) {
+    throw new GuardEffectError('APPROVAL_INVALID', 'route intent does not match guard decision');
+  }
+}
+
 function assertApprovalReplay(
   row: ApprovalRow,
   input: MaterializeApprovalGrantInput,
@@ -2032,6 +2846,29 @@ function assertApprovalReplay(
     throw new GuardEffectError(
       'IDEMPOTENCY_CONFLICT',
       'approval grant replay changed its evidence or identity',
+    );
+  }
+}
+
+function assertRouteApprovalReplay(
+  row: ApprovalRow,
+  input: MaterializeRouteApprovalGrantInput,
+  checkpoint: CheckpointApprovalRow,
+): void {
+  if (
+    row.checkpoint_id !== input.checkpointId ||
+    row.guard_decision_id !== input.intent.guardDecisionId ||
+    row.capability_lease_id !== null ||
+    row.capability_lease_generation !== null ||
+    row.payload_digest !== input.intent.payloadDigest ||
+    row.policy_snapshot_hash !== input.intent.policySnapshotHash ||
+    row.allowed_response !== 'approve' ||
+    row.actor_json !== checkpoint.actor_json ||
+    row.granted_at !== input.grantedAt
+  ) {
+    throw new GuardEffectError(
+      'IDEMPOTENCY_CONFLICT',
+      'route approval replay changed its evidence or identity',
     );
   }
 }
@@ -2241,6 +3078,21 @@ function readApprovalRequired(db: Db, id: string): ApprovalRow {
   return row;
 }
 
+function readCheckpointApproval(db: Db, id: string): CheckpointApprovalRow {
+  const row = db
+    .prepare(
+      `SELECT id, run_id, kind, status, prompt, response,
+              runtime_schema_version, lifecycle_state, owner_kind, owner_id,
+              node_run_id, effect_id, generation, payload_digest,
+              allowed_responses_json, actor_json, decision_json,
+              approved_snapshot_hash, approval_grant_id
+       FROM checkpoints WHERE id = ?`,
+    )
+    .get(id) as CheckpointApprovalRow | undefined;
+  if (!row) throw new GuardEffectError('APPROVAL_INVALID', 'approval checkpoint does not exist');
+  return row;
+}
+
 function readEffectByKeyOrId(db: Db, effectKey: string, id: string): EffectRow | undefined {
   const rows = db
     .prepare('SELECT * FROM effect_receipts WHERE effect_key = ? OR id = ? ORDER BY id')
@@ -2311,8 +3163,37 @@ function freezeGuard(row: GuardRow): GuardDecisionRecord {
   });
 }
 
+function freezeRouteGuard(row: GuardRow): RouteGuardDecisionRecord {
+  if (
+    row.phase !== 'route.before-approval' ||
+    row.node_run_id !== null ||
+    row.attempt_id !== null ||
+    row.invocation_id !== null ||
+    row.capability_lease_id !== null ||
+    row.capability_lease_generation !== null
+  ) {
+    throw new GuardEffectError('STATE_INVALID', 'route guard contains node-owned authority');
+  }
+  return deepFreeze({
+    id: row.id,
+    runId: row.run_id,
+    phase: 'route.before-approval' as const,
+    decision: row.decision,
+    idempotencyKey: row.idempotency_key,
+    payloadDigest: row.payload_digest,
+    policySnapshotHash: row.policy_snapshot_hash,
+    reasonCode: row.reason_code,
+    detail: parseJson(row.detail_json),
+    createdAt: row.created_at,
+  });
+}
+
 function freezeApproval(row: ApprovalRow): ApprovalGrantRecord {
-  if (row.guard_decision_id === null || row.capability_lease_id === null) {
+  if (
+    row.guard_decision_id === null ||
+    row.capability_lease_id === null ||
+    row.capability_lease_generation === null
+  ) {
     throw new GuardEffectError('STATE_INVALID', 'approval grant is missing bound identities');
   }
   return deepFreeze({
@@ -2326,6 +3207,33 @@ function freezeApproval(row: ApprovalRow): ApprovalGrantRecord {
     payloadDigest: row.payload_digest,
     policySnapshotHash: row.policy_snapshot_hash,
     allowedResponse: row.allowed_response,
+    actor: parseJson(row.actor_json),
+    grantedAt: row.granted_at,
+    revokedAt: row.revoked_at,
+  });
+}
+
+function freezeRouteApproval(
+  row: ApprovalRow,
+  intent: RouteApprovalIntent,
+): RouteApprovalGrantRecord {
+  if (
+    row.guard_decision_id !== intent.guardDecisionId ||
+    row.capability_lease_id !== null ||
+    row.capability_lease_generation !== null ||
+    row.allowed_response !== 'approve'
+  ) {
+    throw new GuardEffectError('STATE_INVALID', 'route approval contains node capability identity');
+  }
+  return deepFreeze({
+    id: row.id,
+    checkpointId: row.checkpoint_id,
+    guardDecisionId: row.guard_decision_id,
+    runId: intent.runId,
+    routeSetId: intent.routeSetId,
+    payloadDigest: row.payload_digest,
+    policySnapshotHash: row.policy_snapshot_hash,
+    allowedResponse: 'approve' as const,
     actor: parseJson(row.actor_json),
     grantedAt: row.granted_at,
     revokedAt: row.revoked_at,

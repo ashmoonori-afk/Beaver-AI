@@ -444,7 +444,9 @@ CREATE TABLE approval_grants (
   checkpoint_id                TEXT NOT NULL REFERENCES checkpoints(id),
   guard_decision_id            TEXT REFERENCES guard_decisions(id),
   capability_lease_id          TEXT REFERENCES capability_leases(id),
-  capability_lease_generation  INTEGER NOT NULL CHECK (capability_lease_generation >= 1),
+  capability_lease_generation  INTEGER CHECK (
+    capability_lease_generation IS NULL OR capability_lease_generation >= 1
+  ),
   payload_digest               TEXT NOT NULL,
   policy_snapshot_hash         TEXT NOT NULL,
   allowed_response             TEXT NOT NULL,
@@ -456,6 +458,8 @@ CREATE TABLE approval_grants (
 
 CREATE INDEX approval_grants_lease_idx
   ON approval_grants(capability_lease_id, capability_lease_generation);
+CREATE UNIQUE INDEX approval_grants_checkpoint_once_idx
+  ON approval_grants(checkpoint_id);
 
 CREATE TABLE effect_receipts (
   id                           TEXT PRIMARY KEY,
@@ -577,7 +581,15 @@ WHEN
   NEW.approval_grant_id IS NOT NULL OR
   (NEW.detail_json IS NOT NULL AND json_valid(NEW.detail_json) <> 1) OR
   ((NEW.capability_lease_id IS NULL) <> (NEW.capability_lease_generation IS NULL)) OR
-  (NEW.decision = 'approval-required' AND NEW.capability_lease_id IS NULL) OR
+  (NEW.phase = 'run.preflight') OR
+  (NEW.decision = 'approval-required' AND
+   NEW.phase IN ('node.before-invoke', 'effect.before-execute') AND
+   NEW.capability_lease_id IS NULL) OR
+  (NEW.phase = 'route.before-approval' AND (
+    NEW.node_run_id IS NOT NULL OR NEW.attempt_id IS NOT NULL OR
+    NEW.invocation_id IS NOT NULL OR NEW.capability_lease_id IS NOT NULL OR
+    NEW.capability_lease_generation IS NOT NULL
+  )) OR
   (NEW.phase IN ('node.before-invoke', 'effect.before-execute') AND (
     NEW.node_run_id IS NULL OR NEW.attempt_id IS NULL
   )) OR
@@ -654,22 +666,18 @@ WHEN
   NOT EXISTS (
     SELECT 1
     FROM guard_decisions AS decision
-    JOIN capability_leases AS previous_capability
+    JOIN checkpoints AS checkpoint ON checkpoint.id = NEW.checkpoint_id
+    LEFT JOIN capability_leases AS previous_capability
       ON previous_capability.id = decision.capability_lease_id
      AND previous_capability.generation = decision.capability_lease_generation
-    JOIN capability_leases AS elevated_capability
+    LEFT JOIN capability_leases AS elevated_capability
       ON elevated_capability.id = NEW.capability_lease_id
      AND elevated_capability.generation = NEW.capability_lease_generation
-    JOIN checkpoints AS checkpoint ON checkpoint.id = NEW.checkpoint_id
     WHERE decision.id = NEW.guard_decision_id
       AND decision.decision = 'approval-required'
       AND decision.approval_grant_id IS NULL
       AND decision.payload_digest = NEW.payload_digest
       AND decision.policy_snapshot_hash = NEW.policy_snapshot_hash
-      AND elevated_capability.attempt_id = previous_capability.attempt_id
-      AND elevated_capability.generation = previous_capability.generation + 1
-      AND elevated_capability.policy_snapshot_hash = NEW.policy_snapshot_hash
-      AND elevated_capability.issuer LIKE 'approval:%'
       AND checkpoint.run_id = decision.run_id
       AND checkpoint.lifecycle_state = 'DECIDED'
       AND checkpoint.status = 'answered'
@@ -677,6 +685,35 @@ WHEN
       AND checkpoint.actor_json = NEW.actor_json
       AND checkpoint.approved_snapshot_hash = checkpoint.payload_digest
       AND checkpoint.approval_grant_id IS NULL
+      AND (
+        (
+          decision.phase = 'route.before-approval'
+          AND decision.node_run_id IS NULL
+          AND decision.attempt_id IS NULL
+          AND decision.capability_lease_id IS NULL
+          AND decision.capability_lease_generation IS NULL
+          AND NEW.capability_lease_id IS NULL
+          AND NEW.capability_lease_generation IS NULL
+          AND checkpoint.owner_kind = 'run'
+          AND checkpoint.owner_id = decision.run_id
+          AND checkpoint.node_run_id IS NULL
+          AND checkpoint.effect_id IS NULL
+          AND checkpoint.kind = 'model-route-approval'
+        ) OR (
+          decision.phase IN ('node.before-invoke', 'effect.before-execute')
+          AND previous_capability.id IS NOT NULL
+          AND elevated_capability.id IS NOT NULL
+          AND checkpoint.owner_kind = 'node'
+          AND checkpoint.owner_id = decision.node_run_id
+          AND checkpoint.node_run_id = decision.node_run_id
+          AND checkpoint.effect_id IS NULL
+          AND checkpoint.kind IN ('risky-change-confirmation', 'escalation')
+          AND elevated_capability.attempt_id = previous_capability.attempt_id
+          AND elevated_capability.generation = previous_capability.generation + 1
+          AND elevated_capability.policy_snapshot_hash = NEW.policy_snapshot_hash
+          AND elevated_capability.issuer LIKE 'approval:%'
+        )
+      )
   )
 BEGIN
   SELECT RAISE(ABORT, 'invalid approval grant contract');

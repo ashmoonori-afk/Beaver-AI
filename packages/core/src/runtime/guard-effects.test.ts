@@ -7,10 +7,13 @@ import { runMigrations } from '../workspace/migrate.js';
 import {
   dispatchPreparedEffect,
   evaluateGuard,
+  evaluateRouteGuard,
+  evaluateRunPreflightGuard,
   GuardRegistry,
   GUARD_PHASES,
   issueCapabilityLease,
   materializeApprovalGrant,
+  materializeRouteApprovalGrant,
   prepareEffect,
   revokeCapabilityLease,
   type CapabilityLeaseRecord,
@@ -241,7 +244,7 @@ describe('capability generation and attempt epoch binding', () => {
 });
 
 describe('deterministic four-phase guard registry', () => {
-  it('evaluates every typed phase in lexical policy order and persists exact identities', async () => {
+  it('evaluates every owner-bound phase in lexical policy order and persists exact identities', async () => {
     const { runLease, attemptLease } = claimRuntime();
     const capability = issueCapability(runLease, attemptLease);
     const order: string[] = [];
@@ -267,12 +270,6 @@ describe('deterministic four-phase guard registry', () => {
       { timeoutMs: 100 },
     );
     const contexts: readonly GuardContext[] = [
-      { phase: 'run.preflight', workflowVersionId: 'workflow-version-1', irHash: 'sha256:ir' },
-      {
-        phase: 'route.before-approval',
-        routeSetId: 'route-set-1',
-        requestedProfileId: 'frontier',
-      },
       { phase: 'node.before-invoke', nodeKey: 'build' },
       {
         phase: 'effect.before-execute',
@@ -310,7 +307,101 @@ describe('deterministic four-phase guard registry', () => {
     );
     expect(
       db.prepare('SELECT phase FROM guard_decisions ORDER BY created_at, id').all(),
-    ).toHaveLength(4);
+    ).toHaveLength(2);
+  });
+
+  it('evaluates route approval under only the run lease and appends one typed event', async () => {
+    const schedulerLease = claimRunLease(db, {
+      runId: 'run-1',
+      owner: 'scheduler-route',
+      now: T0,
+      ttlMs: 60_000,
+      eligibleStatuses: ['PENDING'],
+    });
+    const input = {
+      registry: registry('approval-required'),
+      context: {
+        phase: 'route.before-approval' as const,
+        routeSetId: 'route-set-1',
+        requestedProfileId: 'frontier',
+      },
+      schedulerLease,
+      executionId: 'execution-1',
+      workflowVersionId: 'workflow-version-1',
+      irHash: 'sha256:ir',
+      idempotencyKey: 'route-approval-1',
+      payloadDigest: 'sha256:route-set-1',
+      policySnapshotHash: 'sha256:policy',
+      now: T2,
+    };
+    const first = await evaluateRouteGuard(db, input);
+    expect(first).toMatchObject({
+      kind: 'approval-required',
+      decision: {
+        phase: 'route.before-approval',
+        decision: 'approval-required',
+      },
+      intent: {
+        kind: 'route-approval-intent',
+        routeSetId: 'route-set-1',
+        requestedProfileId: 'frontier',
+        checkpointKind: 'model-route-approval',
+      },
+    });
+    expect(
+      db
+        .prepare(
+          `SELECT node_run_id, attempt_id, capability_lease_id
+           FROM guard_decisions WHERE idempotency_key = ?`,
+        )
+        .get(input.idempotencyKey),
+    ).toEqual({ node_run_id: null, attempt_id: null, capability_lease_id: null });
+    expect(
+      db
+        .prepare(
+          `SELECT COUNT(*) AS count FROM events
+           WHERE type = 'guard.decided' AND json_extract(payload_json, '$.payload.guardDecisionId') = ?`,
+        )
+        .get(first.decision.id),
+    ).toEqual({ count: 1 });
+    expect(await evaluateRouteGuard(db, input)).toEqual(first);
+
+    if (first.kind !== 'approval-required') throw new Error('expected route approval');
+    const checkpoint = post(db, {
+      kind: first.intent.checkpointKind,
+      runId: first.intent.runId,
+      prompt: first.intent.message,
+      owner: { kind: 'run', runId: first.intent.runId },
+      generation: 0,
+      payloadDigest: first.intent.approvalSnapshotHash,
+    });
+    answer(db, checkpoint.id, 'approve', {
+      actor: { principalId: 'route-owner', authenticationMethod: 'test-attested' },
+      generation: 0,
+      payloadDigest: first.intent.approvalSnapshotHash,
+    });
+    const grantInput = {
+      grantId: 'route-grant-1',
+      intent: first.intent,
+      checkpointId: checkpoint.id,
+      schedulerLease,
+      grantedAt: T3,
+    } as const;
+    const grant = materializeRouteApprovalGrant(db, grantInput);
+    expect(grant).toMatchObject({
+      routeSetId: 'route-set-1',
+      allowedResponse: 'approve',
+      actor: { principalId: 'route-owner' },
+    });
+    expect(materializeRouteApprovalGrant(db, grantInput)).toEqual(grant);
+    expect(
+      db
+        .prepare(
+          `SELECT capability_lease_id, capability_lease_generation
+           FROM approval_grants WHERE id = ?`,
+        )
+        .get(grant.id),
+    ).toEqual({ capability_lease_id: null, capability_lease_generation: null });
   });
 
   it.each([
@@ -348,27 +439,77 @@ describe('deterministic four-phase guard registry', () => {
     expect(JSON.stringify(result.decision.detail)).not.toContain('secret provider detail');
   });
 
-  it('fails closed when a preflight policy requests an approval', async () => {
-    const { runLease, attemptLease } = claimRuntime();
-    const capability = issueCapability(runLease, attemptLease);
-    const result = await evaluateGuard(db, {
+  it('evaluates preflight without a run/node owner and maps approval to deny', async () => {
+    const before = db.prepare('SELECT COUNT(*) AS count FROM guard_decisions').get() as {
+      count: number;
+    };
+    const result = await evaluateRunPreflightGuard({
       registry: registry('approval-required'),
       context: {
         phase: 'run.preflight',
         workflowVersionId: 'workflow-version-1',
         irHash: 'sha256:ir',
       },
-      attemptLease,
       idempotencyKey: 'invalid-preflight-approval',
       payloadDigest: 'sha256:preflight',
       policySnapshotHash: 'sha256:policy',
-      capability,
       now: T2,
     });
     expect(result).toMatchObject({
-      kind: 'decision',
-      decision: { decision: 'deny', reasonCode: 'guard.preflight-approval-invalid' },
+      kind: 'run-preflight-decision',
+      phase: 'run.preflight',
+      decision: 'deny',
+      reasonCode: 'guard.preflight-approval-invalid',
     });
+    expect(result.receiptHash).toMatch(/^sha256:[a-f0-9]{64}$/);
+    expect(db.prepare('SELECT COUNT(*) AS count FROM guard_decisions').get()).toEqual(before);
+    expect(
+      await evaluateRunPreflightGuard({
+        registry: registry('approval-required'),
+        context: {
+          phase: 'run.preflight',
+          workflowVersionId: 'workflow-version-1',
+          irHash: 'sha256:ir',
+        },
+        idempotencyKey: 'invalid-preflight-approval',
+        payloadDigest: 'sha256:preflight',
+        policySnapshotHash: 'sha256:policy',
+        now: T2,
+      }),
+    ).toEqual(result);
+  });
+
+  it('persists only a digest of arbitrary policy detail', async () => {
+    const { attemptLease } = claimRuntime();
+    const policyRegistry = new GuardRegistry(
+      [
+        {
+          id: 'detail-policy',
+          phases: ['node.before-invoke'],
+          evaluate: () => ({
+            decision: 'allow',
+            reasonCode: 'detail.allow',
+            detail: { apiToken: 'raw-secret-value' },
+          }),
+        },
+      ],
+      { timeoutMs: 100 },
+    );
+    const result = await evaluateGuard(db, {
+      registry: policyRegistry,
+      context: { phase: 'node.before-invoke', nodeKey: 'build' },
+      attemptLease,
+      idempotencyKey: 'redacted-detail',
+      payloadDigest: 'sha256:detail',
+      policySnapshotHash: 'sha256:policy',
+      now: T2,
+    });
+    expect(JSON.stringify(result)).not.toContain('raw-secret-value');
+    const stored = db
+      .prepare('SELECT detail_json FROM guard_decisions WHERE idempotency_key = ?')
+      .get('redacted-detail') as { detail_json: string };
+    expect(stored.detail_json).not.toContain('raw-secret-value');
+    expect(stored.detail_json).toContain('detailDigest');
   });
 
   it('rejects an idempotency replay when canonical guard context changes', async () => {
@@ -582,6 +723,15 @@ describe('approval intent and trusted scheduler materialization', () => {
       receipt: { status: 'COMMITTED', externalId: 'remote-change-1' },
     });
     expect(sink).toHaveBeenCalledOnce();
+    expect(
+      db
+        .prepare(
+          `SELECT type FROM events
+           WHERE attempt_id = ? AND type IN ('effect.prepared', 'effect.committed')
+           ORDER BY id`,
+        )
+        .all(attemptLease.attemptId),
+    ).toEqual([{ type: 'effect.prepared' }, { type: 'effect.committed' }]);
   });
 
   it.each(['comment:please narrow the remote scope', 'reject'])(
@@ -640,6 +790,9 @@ describe('effect receipt safety boundaries', () => {
     const denied = await prepareEffect(db, effectInput(attemptLease, capability, registry('deny')));
     expect(denied).toMatchObject({ kind: 'denied', receipt: { status: 'DENIED' } });
     expect(db.prepare('SELECT status FROM effect_receipts').get()).toEqual({ status: 'DENIED' });
+    expect(
+      db.prepare("SELECT type FROM events WHERE type LIKE 'effect.%' ORDER BY id").all(),
+    ).toEqual([{ type: 'effect.denied' }]);
   });
 
   it.each([
