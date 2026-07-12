@@ -12,16 +12,20 @@ const EXPECTED_TABLES = [
   'agents',
   'approval_grants',
   'artifacts',
+  'artifact_provenance',
   'attempt_workspaces',
   'capability_leases',
   'checkpoints',
+  'context_manifests',
   'cost_ticks',
   'costs',
   'effect_receipts',
+  'evidence_bundles',
   'events',
   'guard_decisions',
   'invocation_snapshots',
   'log_lines',
+  'model_catalog_snapshots',
   'node_attempts',
   'node_runs',
   'plans',
@@ -29,9 +33,14 @@ const EXPECTED_TABLES = [
   'prd_tasks',
   'projects',
   'provider_invocations',
+  'prompt_snapshot_components',
+  'prompt_snapshots',
   'rate_table',
+  'review_verdicts',
+  'route_sets',
   'runs',
   'tasks',
+  'verification_results',
   'workflow_definitions',
   'workflow_versions',
 ];
@@ -45,9 +54,10 @@ const EXPECTED_MIGRATIONS = [
   '006_cost_task_attribution',
   '007_remove_budget_columns',
   '008_workflow_runtime',
+  '009_evidence_provenance',
 ];
 
-const LEGACY_MIGRATIONS = EXPECTED_MIGRATIONS.slice(0, -1);
+const LEGACY_MIGRATIONS = EXPECTED_MIGRATIONS.slice(0, -2);
 
 const MIGRATIONS_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'migrations');
 
@@ -63,6 +73,48 @@ function listUserTables(db: Db): string[] {
 function columnNames(db: Db, table: string): string[] {
   const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
   return columns.map((column) => column.name);
+}
+
+function seedV1Attempt(db: Db): void {
+  db.exec(`
+    INSERT INTO projects (id, name, root_path, created_at)
+      VALUES ('runtime-project', 'runtime', '/', '2026-07-13T00:00:00.000Z');
+    INSERT INTO workflow_definitions (id, project_id, name, created_at)
+      VALUES ('runtime-workflow', 'runtime-project', 'workflow', '2026-07-13T00:00:00.000Z');
+    INSERT INTO workflow_versions
+      (id, workflow_definition_id, version, source_kind, source_format,
+       source_hash, source_body_utf8, api_version, compiler_version,
+       adapter_id, adapter_version, normalized_draft_hash,
+       policy_snapshot_hash, ir_version, ir_hash, ir_json, created_at)
+      VALUES
+      ('runtime-version', 'runtime-workflow', 1, 'workflow', 'json',
+       'sha256:source', '{}', 'beaver.ai/v1', 'beaver.workflow-compiler/1',
+       'beaver.workflow-source', 'beaver.ai/v1', 'sha256:draft',
+       'sha256:policy', 'beaver.ir/v1', 'sha256:ir', '{}',
+       '2026-07-13T00:00:00.000Z');
+    INSERT INTO runs
+      (id, project_id, goal, status, started_at, execution_id,
+       workflow_version_id, ir_hash, runtime_schema_version,
+       lease_owner, lease_epoch, lease_expires_at)
+      VALUES
+      ('runtime-run', 'runtime-project', 'goal', 'RUNNING',
+       '2026-07-13T00:00:00.000Z', 'runtime-execution', 'runtime-version',
+       'sha256:ir', 'beaver.runtime/v1', 'scheduler', 1,
+       '2026-07-13T01:00:00.000Z');
+    INSERT INTO node_runs
+      (id, run_id, workflow_version_id, node_key, node_index, kind,
+       node_spec_hash, status, created_at)
+      VALUES
+      ('runtime-node', 'runtime-run', 'runtime-version', 'build', 0, 'agent',
+       'sha256:node', 'RUNNING', '2026-07-13T00:00:00.000Z');
+    INSERT INTO node_attempts
+      (id, node_run_id, ordinal, idempotency_key, status, lease_owner,
+       lease_epoch, lease_expires_at, heartbeat_at, created_at)
+      VALUES
+      ('runtime-attempt', 'runtime-node', 1, 'runtime-attempt-key', 'RUNNING',
+       'worker', 1, '2026-07-13T00:30:00.000Z',
+       '2026-07-13T00:00:00.000Z', '2026-07-13T00:00:00.000Z');
+  `);
 }
 
 describe('runMigrations', () => {
@@ -113,6 +165,9 @@ describe('runMigrations', () => {
     expect(columnNames(db, 'workflow_versions')).toEqual(
       expect.arrayContaining(['adapter_id', 'adapter_version', 'normalized_draft_hash']),
     );
+    expect(columnNames(db, 'attempt_workspaces')).toEqual(
+      expect.arrayContaining(['generation', 'record_hash', 'base_tree']),
+    );
     expect(columnNames(db, 'checkpoints')).toEqual(
       expect.arrayContaining([
         'runtime_schema_version',
@@ -161,6 +216,83 @@ describe('runMigrations', () => {
                   'NOT_A_STATE', '2026-07-12');
       `),
     ).toThrow();
+    closeDb(db);
+  });
+
+  it('enforces the capability, guard, and effect authority chain against raw SQL', () => {
+    const db = openDb({ path: ':memory:' });
+    runMigrations(db);
+    seedV1Attempt(db);
+    db.exec(`
+      INSERT INTO capability_leases
+        (id, run_id, node_run_id, attempt_id, generation, epoch, status,
+         capabilities_json, scope_json, policy_snapshot_hash, issuer,
+         issued_at, expires_at)
+      VALUES
+        ('capability-1', 'runtime-run', 'runtime-node', 'runtime-attempt', 1, 1,
+         'ACTIVE', '["git.push"]', '{"remotes":["origin"]}', 'sha256:policy',
+         'scheduler:scheduler', '2026-07-13T00:00:01.000Z',
+         '2026-07-13T00:10:00.000Z');
+    `);
+    expect(() =>
+      db.exec(`
+        INSERT INTO capability_leases
+          (id, run_id, node_run_id, attempt_id, generation, epoch, status,
+           capabilities_json, scope_json, policy_snapshot_hash, issuer,
+           issued_at, expires_at)
+        VALUES
+          ('capability-2', 'runtime-run', 'runtime-node', 'runtime-attempt', 2, 1,
+           'ACTIVE', '["git.push"]', '{}', 'sha256:policy', 'scheduler:scheduler',
+           '2026-07-13T00:00:02.000Z', '2026-07-13T00:10:00.000Z');
+      `),
+    ).toThrow();
+    expect(() =>
+      db.prepare("UPDATE capability_leases SET scope_json = '{}' WHERE id = ?").run('capability-1'),
+    ).toThrow(/identity is immutable/);
+
+    db.exec(`
+      INSERT INTO guard_decisions
+        (id, run_id, node_run_id, attempt_id, phase, decision,
+         idempotency_key, payload_digest, policy_snapshot_hash,
+         capability_lease_id, capability_lease_generation, reason_code,
+         detail_json, created_at)
+      VALUES
+        ('guard-1', 'runtime-run', 'runtime-node', 'runtime-attempt',
+         'effect.before-execute', 'allow', 'guard-key-1', 'sha256:request',
+         'sha256:policy', 'capability-1', 1, 'policy.allow', '{}',
+         '2026-07-13T00:00:03.000Z');
+      INSERT INTO effect_receipts
+        (id, run_id, node_run_id, attempt_id, effect_key, kind, status,
+         request_digest, policy_snapshot_hash, lease_owner, lease_epoch,
+         capability_lease_id, capability_lease_generation, guard_decision_id,
+         prepared_at, updated_at)
+      VALUES
+        ('effect-1', 'runtime-run', 'runtime-node', 'runtime-attempt',
+         'effect-key-1', 'git.push', 'PREPARED', 'sha256:request',
+         'sha256:policy', 'worker', 1, 'capability-1', 1, 'guard-1',
+         '2026-07-13T00:00:04.000Z', '2026-07-13T00:00:04.000Z');
+    `);
+    expect(() =>
+      db.prepare("UPDATE guard_decisions SET reason_code = 'tampered' WHERE id = ?").run('guard-1'),
+    ).toThrow(/immutable/);
+    expect(() =>
+      db
+        .prepare("UPDATE effect_receipts SET request_digest = 'tampered' WHERE id = ?")
+        .run('effect-1'),
+    ).toThrow(/identity is immutable/);
+    expect(() =>
+      db
+        .prepare("UPDATE effect_receipts SET status = 'COMMITTED', completed_at = ? WHERE id = ?")
+        .run('2026-07-13T00:00:05.000Z', 'effect-1'),
+    ).toThrow(/status metadata/);
+    db.prepare(
+      `UPDATE effect_receipts
+       SET status = 'COMMITTED', result_digest = ?, completed_at = ?, updated_at = ?
+       WHERE id = ?`,
+    ).run('sha256:result', '2026-07-13T00:00:05.000Z', '2026-07-13T00:00:05.000Z', 'effect-1');
+    expect(() => db.prepare('DELETE FROM effect_receipts WHERE id = ?').run('effect-1')).toThrow(
+      /append-only/,
+    );
     closeDb(db);
   });
 
@@ -285,7 +417,11 @@ describe('runMigrations', () => {
       `);
 
       const upgraded = runMigrations(db, MIGRATIONS_DIR);
-      expect(upgraded.applied).toEqual(['007_remove_budget_columns', '008_workflow_runtime']);
+      expect(upgraded.applied).toEqual([
+        '007_remove_budget_columns',
+        '008_workflow_runtime',
+        '009_evidence_provenance',
+      ]);
       expect(upgraded.skipped).toEqual(LEGACY_MIGRATIONS.slice(0, -1));
 
       expect(db.prepare("SELECT spent_usd FROM runs WHERE id = 'r1'").get()).toEqual({
@@ -357,7 +493,7 @@ describe('runMigrations', () => {
       db = openDb({ path: databasePath });
 
       const upgraded = runMigrations(db, MIGRATIONS_DIR);
-      expect(upgraded.applied).toEqual(['008_workflow_runtime']);
+      expect(upgraded.applied).toEqual(['008_workflow_runtime', '009_evidence_provenance']);
       expect(upgraded.skipped).toEqual(LEGACY_MIGRATIONS);
 
       expect(
@@ -483,7 +619,7 @@ describe('runMigrations', () => {
       ).toEqual(LEGACY_MIGRATIONS);
 
       const retried = runMigrations(db, MIGRATIONS_DIR);
-      expect(retried.applied).toEqual(['008_workflow_runtime']);
+      expect(retried.applied).toEqual(['008_workflow_runtime', '009_evidence_provenance']);
       expect(retried.skipped).toEqual(LEGACY_MIGRATIONS);
       expect(listUserTables(db)).toContain('workflow_definitions');
     } finally {
