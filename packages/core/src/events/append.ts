@@ -8,6 +8,7 @@ import { withTransaction } from '../workspace/transaction.js';
 
 import {
   parseWorkflowEventEnvelope,
+  StoredWorkflowEventPayloadSchema,
   WorkflowEventInputSchema,
   type WorkflowEventEnvelope,
   type WorkflowEventInput,
@@ -15,7 +16,7 @@ import {
 
 export interface AppendWorkflowEventOptions {
   /** Projection writes execute in the same SQLite transaction as the event. */
-  project?: (event: WorkflowEventEnvelope, db: Db) => void;
+  project: (event: WorkflowEventEnvelope, db: Db) => void;
 }
 
 export function workflowEventFromRow(row: EventRow): WorkflowEventEnvelope {
@@ -34,12 +35,7 @@ export function workflowEventFromRow(row: EventRow): WorkflowEventEnvelope {
   } catch {
     throw new Error(`workflowEventFromRow: malformed payload for event ${row.id}`);
   }
-  const StoredPayloadSchema = WorkflowEventInputSchema.pick({
-    node: true,
-    correlation: true,
-    payload: true,
-  });
-  const parsedStored = StoredPayloadSchema.parse(stored);
+  const parsedStored = StoredWorkflowEventPayloadSchema.parse(stored);
   return parseWorkflowEventEnvelope({
     specVersion: workflowRow.spec_version,
     id: workflowRow.id,
@@ -59,7 +55,7 @@ export function workflowEventFromRow(row: EventRow): WorkflowEventEnvelope {
 export function appendWorkflowEvent(
   db: Db,
   input: WorkflowEventInput,
-  options: AppendWorkflowEventOptions = {},
+  options: AppendWorkflowEventOptions,
 ): WorkflowEventEnvelope {
   const parsed = WorkflowEventInputSchema.parse(input);
   const occurredAt = parsed.occurredAt ?? new Date().toISOString();
@@ -87,6 +83,60 @@ export function appendWorkflowEvent(
     ) {
       throw new Error(`appendWorkflowEvent: runtime identity mismatch for run '${parsed.runId}'`);
     }
+    if (parsed.node) {
+      const nodeRun = db
+        .prepare(
+          `SELECT run_id, workflow_version_id, node_key
+           FROM node_runs WHERE id = ?`,
+        )
+        .get(parsed.node.nodeRunId) as
+        | { run_id: string; workflow_version_id: string; node_key: string }
+        | undefined;
+      if (
+        !nodeRun ||
+        nodeRun.run_id !== parsed.runId ||
+        nodeRun.workflow_version_id !== parsed.workflowVersionId ||
+        nodeRun.node_key !== parsed.node.logicalKey
+      ) {
+        throw new Error(
+          `appendWorkflowEvent: node identity mismatch for node '${parsed.node.nodeRunId}'`,
+        );
+      }
+      if (parsed.node.attemptId) {
+        const attempt = db
+          .prepare('SELECT node_run_id, ordinal FROM node_attempts WHERE id = ?')
+          .get(parsed.node.attemptId) as { node_run_id: string; ordinal: number } | undefined;
+        if (
+          !attempt ||
+          attempt.node_run_id !== parsed.node.nodeRunId ||
+          (parsed.node.ordinal !== undefined && attempt.ordinal !== parsed.node.ordinal)
+        ) {
+          throw new Error(
+            `appendWorkflowEvent: attempt identity mismatch for attempt '${parsed.node.attemptId}'`,
+          );
+        }
+      }
+    }
+    if (parsed.correlation.causationEventId !== undefined) {
+      const cause = db
+        .prepare(
+          `SELECT run_id, execution_id, workflow_version_id
+           FROM events WHERE id = ?`,
+        )
+        .get(parsed.correlation.causationEventId) as
+        | { run_id: string; execution_id: string | null; workflow_version_id: string | null }
+        | undefined;
+      if (
+        !cause ||
+        cause.run_id !== parsed.runId ||
+        cause.execution_id !== parsed.executionId ||
+        cause.workflow_version_id !== parsed.workflowVersionId
+      ) {
+        throw new Error(
+          `appendWorkflowEvent: causation identity mismatch for event '${parsed.correlation.causationEventId}'`,
+        );
+      }
+    }
     const row = insertWorkflowEventRow(db, {
       spec_version: 'beaver.event/v1',
       run_id: parsed.runId,
@@ -107,7 +157,7 @@ export function appendWorkflowEvent(
     });
 
     const event = workflowEventFromRow(row);
-    options.project?.(event, db);
+    options.project(event, db);
     return event;
   });
 }

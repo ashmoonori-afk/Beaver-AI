@@ -91,6 +91,7 @@ export interface PostCheckpointInput {
   owner?: CheckpointOwner;
   generation?: number;
   payloadDigest?: string;
+  payloadArtifactId?: string | null;
   deadlineAt?: string | null;
   runtime?: CheckpointRuntimeContext;
 }
@@ -101,6 +102,24 @@ export interface PostCheckpointResult {
 
 function sha256(value: string): string {
   return `sha256:${createHash('sha256').update(value).digest('hex')}`;
+}
+
+function allowedResponsesJson(kind: CheckpointKind): string {
+  if (kind === 'goal-clarification' || kind === 'merge-conflict' || kind === 'escalation') {
+    return JSON.stringify({ schemaVersion: 'beaver.checkpoint-response/v1', kind: 'free-form' });
+  }
+  if (kind === 'effect-disposition') {
+    return JSON.stringify({
+      schemaVersion: 'beaver.checkpoint-response/v1',
+      kind: 'effect-disposition',
+      values: ['abort', 'compensate', 'mark-committed', 'mark-failed'],
+    });
+  }
+  return JSON.stringify({
+    schemaVersion: 'beaver.checkpoint-response/v1',
+    kind: 'selection-or-comment',
+    values: ['approve', 'reject'],
+  });
 }
 
 function ownerIdentity(owner: CheckpointOwner): {
@@ -135,63 +154,76 @@ function runtimeForRun(db: Db, runId: string): CheckpointRuntimeContext | null {
 function appendCheckpointEvent(
   db: Db,
   input: {
-    row: CheckpointRow;
+    id: string;
+    runId: string;
+    kind: string;
+    ownerKind: 'run' | 'node' | 'effect';
+    ownerId: string;
+    nodeRunId: string | null;
+    generation: number;
+    payloadDigest: string;
     type: 'checkpoint.opened' | 'checkpoint.decided';
     runtime?: CheckpointRuntimeContext;
     actorId?: string;
     decisionDigest?: string;
+    project: (db: Db) => void;
   },
 ): void {
   const payload = {
-    checkpointId: input.row.id,
-    kind: input.row.kind,
-    ownerKind: input.row.owner_kind,
-    ownerId: input.row.owner_id,
-    generation: input.row.generation,
-    payloadDigest: input.row.payload_digest,
+    checkpointId: input.id,
+    kind: input.kind,
+    ownerKind: input.ownerKind,
+    ownerId: input.ownerId,
+    generation: input.generation,
+    payloadDigest: input.payloadDigest,
     ...(input.actorId ? { actorId: input.actorId } : {}),
     ...(input.decisionDigest ? { decisionDigest: input.decisionDigest } : {}),
   };
-  const runtime = input.runtime ?? runtimeForRun(db, input.row.run_id);
+  const runtime = input.runtime ?? runtimeForRun(db, input.runId);
   if (runtime) {
-    const nodeKey = input.row.node_run_id
+    const nodeKey = input.nodeRunId
       ? (
-          db.prepare('SELECT node_key FROM node_runs WHERE id = ?').get(input.row.node_run_id) as
+          db.prepare('SELECT node_key FROM node_runs WHERE id = ?').get(input.nodeRunId) as
             | { node_key: string }
             | undefined
         )?.node_key
       : undefined;
-    if (input.row.node_run_id && !nodeKey) {
-      throw new Error(`appendCheckpointEvent: unknown node run '${input.row.node_run_id}'`);
+    if (input.nodeRunId && !nodeKey) {
+      throw new Error(`appendCheckpointEvent: unknown node run '${input.nodeRunId}'`);
     }
-    appendWorkflowEvent(db, {
-      specVersion: 'beaver.event/v1',
-      type: input.type,
-      executionId: runtime.executionId,
-      runId: input.row.run_id,
-      workflowVersionId: runtime.workflowVersionId,
-      irHash: runtime.irHash,
-      ...(input.row.node_run_id
-        ? {
-            node: {
-              logicalKey: nodeKey!,
-              nodeRunId: input.row.node_run_id,
-            },
-          }
-        : {}),
-      correlation: { checkpointId: input.row.id },
-      source: 'checkpoint',
-      payload,
-    });
+    appendWorkflowEvent(
+      db,
+      {
+        specVersion: 'beaver.event/v1',
+        type: input.type,
+        executionId: runtime.executionId,
+        runId: input.runId,
+        workflowVersionId: runtime.workflowVersionId,
+        irHash: runtime.irHash,
+        ...(input.nodeRunId
+          ? {
+              node: {
+                logicalKey: nodeKey!,
+                nodeRunId: input.nodeRunId,
+              },
+            }
+          : {}),
+        correlation: { checkpointId: input.id },
+        source: 'checkpoint',
+        payload,
+      },
+      { project: (_event, transactionDb) => input.project(transactionDb) },
+    );
     return;
   }
   insertEvent(db, {
-    run_id: input.row.run_id,
+    run_id: input.runId,
     ts: new Date().toISOString(),
     source: 'checkpoint',
     type: input.type,
     payload_json: JSON.stringify(payload),
   });
+  input.project(db);
 }
 
 /** Insert-or-read an OPEN checkpoint and its lifecycle event atomically. */
@@ -206,6 +238,12 @@ export function post(db: Db, input: PostCheckpointInput): PostCheckpointResult {
 
   return withTransaction(db, () => {
     const runtime = input.runtime ?? runtimeForRun(db, input.runId) ?? undefined;
+    if (runtime && input.generation === undefined) {
+      throw new Error('post: runtime v1 checkpoints require an explicit generation');
+    }
+    if (runtime && input.payloadDigest === undefined) {
+      throw new Error('post: runtime v1 checkpoints require an explicit payloadDigest');
+    }
     const generation =
       input.generation ?? nextCheckpointGeneration(db, identity.ownerKind, identity.ownerId);
     const existing = getCheckpointByOwnerGeneration(db, {
@@ -220,27 +258,38 @@ export function post(db: Db, input: PostCheckpointInput): PostCheckpointResult {
     const id = `cp-v1-${sha256(
       JSON.stringify([identity.ownerKind, identity.ownerId, generation, kind, payloadDigest]),
     ).slice('sha256:'.length, 'sha256:'.length + 32)}`;
-    const row = daoInsertCheckpoint(db, {
-      id,
-      run_id: input.runId,
-      kind,
-      status: 'pending',
-      prompt: input.prompt,
-      runtime_schema_version: runtime ? 'beaver.runtime/v1' : 'legacy/v7',
-      lifecycle_state: 'OPEN',
-      owner_kind: identity.ownerKind,
-      owner_id: identity.ownerId,
-      node_run_id: identity.nodeRunId,
-      effect_id: identity.effectId,
-      generation,
-      payload_digest: payloadDigest,
-      prompt_hash: sha256(input.prompt),
-      ...(input.deadlineAt !== undefined ? { deadline_at: input.deadlineAt } : {}),
-    });
     appendCheckpointEvent(db, {
-      row,
+      id,
+      runId: input.runId,
+      kind,
+      ownerKind: identity.ownerKind,
+      ownerId: identity.ownerId,
+      nodeRunId: identity.nodeRunId,
+      generation,
+      payloadDigest,
       type: 'checkpoint.opened',
       ...(runtime ? { runtime } : {}),
+      project: (transactionDb) => {
+        daoInsertCheckpoint(transactionDb, {
+          id,
+          run_id: input.runId,
+          kind,
+          status: 'pending',
+          prompt: input.prompt,
+          runtime_schema_version: runtime ? 'beaver.runtime/v1' : 'legacy/v7',
+          lifecycle_state: 'OPEN',
+          owner_kind: identity.ownerKind,
+          owner_id: identity.ownerId,
+          node_run_id: identity.nodeRunId,
+          effect_id: identity.effectId,
+          generation,
+          payload_digest: payloadDigest,
+          payload_artifact_id: input.payloadArtifactId ?? null,
+          prompt_hash: sha256(input.prompt),
+          allowed_responses_json: allowedResponsesJson(kind),
+          ...(input.deadlineAt !== undefined ? { deadline_at: input.deadlineAt } : {}),
+        });
+      },
     });
     return { id };
   });
@@ -254,38 +303,75 @@ export function pendingFor(db: Db, runId: string): CheckpointRow[] {
 /** Write an answer + flip status to 'answered'. Validates response shape. */
 export interface TrustedCheckpointActor {
   principalId: string;
-  authenticationMethod: string;
+  authenticationMethod: 'local-tty' | 'oidc' | 'mtls' | 'test-attested';
   sessionId?: string;
 }
 
-export function answer(db: Db, id: string, response: string, actor?: TrustedCheckpointActor): void {
+const TrustedCheckpointActorSchema = z
+  .object({
+    principalId: z.string().min(1),
+    authenticationMethod: z.enum(['local-tty', 'oidc', 'mtls', 'test-attested']),
+    sessionId: z.string().min(1).optional(),
+  })
+  .strict();
+
+export interface AnswerCheckpointContext {
+  actor: TrustedCheckpointActor;
+  generation: number;
+  payloadDigest: string;
+}
+
+export function answer(
+  db: Db,
+  id: string,
+  response: string,
+  context?: AnswerCheckpointContext,
+): void {
   const row = getCheckpoint(db, id);
   if (!row) throw new Error(`answer: no such checkpoint id='${id}'`);
-  if (!actor && row.runtime_schema_version === 'beaver.runtime/v1') {
-    throw new Error('answer: runtime v1 checkpoints require an authenticated actor context');
+  if (row.kind === 'effect-disposition') {
+    throw new Error('answer: effect-disposition requires the evidence-bound recovery API');
   }
-  const resolvedActor = actor ?? {
-    principalId: 'legacy-local',
-    authenticationMethod: 'legacy',
-  };
+  if (!context && row.runtime_schema_version === 'beaver.runtime/v1') {
+    throw new Error('answer: runtime v1 checkpoints require a bound answer context');
+  }
+  if (
+    context &&
+    (context.generation !== row.generation || context.payloadDigest !== row.payload_digest)
+  ) {
+    throw new Error('answer: generation or payload digest does not match the open checkpoint');
+  }
+  const resolvedActor = context
+    ? TrustedCheckpointActorSchema.parse(context.actor)
+    : { principalId: 'legacy-local', authenticationMethod: 'local-tty' as const };
   const kind = CheckpointKindSchema.parse(row.kind);
   const schema = RESPONSE_SCHEMAS[kind];
   schema.parse(response);
   const decision = { kind: 'selection', value: response };
   const decisionJson = JSON.stringify(decision);
   withTransaction(db, () => {
-    const decided = daoDecideCheckpoint(db, {
-      id,
-      response,
-      decision_json: decisionJson,
-      actor_json: JSON.stringify(resolvedActor),
-      decided_at: new Date().toISOString(),
-    });
     appendCheckpointEvent(db, {
-      row: decided,
+      id: row.id,
+      runId: row.run_id,
+      kind: row.kind,
+      ownerKind: row.owner_kind,
+      ownerId: row.owner_id,
+      nodeRunId: row.node_run_id,
+      generation: row.generation,
+      payloadDigest: row.payload_digest,
       type: 'checkpoint.decided',
       actorId: resolvedActor.principalId,
       decisionDigest: sha256(decisionJson),
+      project: (transactionDb) => {
+        daoDecideCheckpoint(transactionDb, {
+          id,
+          response,
+          decision_json: decisionJson,
+          actor_json: JSON.stringify(resolvedActor),
+          decided_at: new Date().toISOString(),
+          approved_snapshot_hash: row.payload_digest,
+        });
+      },
     });
   });
 }

@@ -75,6 +75,7 @@ describe('runMigrations', () => {
     const tables = listUserTables(db);
     for (const name of EXPECTED_TABLES) expect(tables).toContain(name);
     expect(tables).toContain('_migrations');
+    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
     closeDb(db);
   });
 
@@ -119,12 +120,15 @@ describe('runMigrations', () => {
         'effect_id',
         'generation',
         'payload_digest',
+        'payload_artifact_id',
         'prompt_hash',
+        'allowed_responses_json',
         'actor_json',
         'opened_at',
         'deadline_at',
         'decided_at',
         'decision_json',
+        'approved_snapshot_hash',
         'approval_grant_id',
       ]),
     );
@@ -152,6 +156,65 @@ describe('runMigrations', () => {
                   'NOT_A_STATE', '2026-07-12');
       `),
     ).toThrow();
+    closeDb(db);
+  });
+
+  it('rejects incomplete or internally inconsistent v1 checkpoints at the database boundary', () => {
+    const db = openDb({ path: ':memory:' });
+    runMigrations(db);
+    db.exec(`
+      INSERT INTO projects (id, name, root_path, created_at)
+        VALUES ('p1', 'p', '/', '2026-07-12');
+      INSERT INTO workflow_definitions (id, project_id, name, created_at)
+        VALUES ('wf1', 'p1', 'workflow', '2026-07-12');
+      INSERT INTO workflow_versions
+        (id, workflow_definition_id, version, source_kind, source_format,
+         source_hash, source_body_utf8, api_version, compiler_version,
+         policy_snapshot_hash, ir_version, ir_hash, ir_json, created_at)
+        VALUES
+        ('wfv1', 'wf1', 1, 'workflow', 'json', 'sha256:source', '{}',
+         'beaver.ai/v1', 'beaver.workflow-compiler/1', 'sha256:policy',
+         'beaver.ir/v1', 'sha256:ir', '{}', '2026-07-12');
+      INSERT INTO runs
+        (id, project_id, goal, status, started_at, execution_id,
+         workflow_version_id, ir_hash, runtime_schema_version)
+        VALUES
+        ('r1', 'p1', 'g', 'RUNNING', '2026-07-12', 'exec1',
+         'wfv1', 'sha256:ir', 'beaver.runtime/v1');
+    `);
+
+    expect(() =>
+      db.exec(`
+        INSERT INTO checkpoints
+          (id, run_id, kind, status, prompt, runtime_schema_version,
+           lifecycle_state, owner_kind, owner_id, generation, payload_digest,
+           prompt_hash, opened_at)
+          VALUES
+          ('bad', 'r1', 'plan-approval', 'pending', 'approve?',
+           'beaver.runtime/v1', 'OPEN', 'run', 'r1', 0, 'sha256:payload',
+           'sha256:prompt', '2026-07-12');
+      `),
+    ).toThrow(/invalid beaver\.runtime\/v1 checkpoint contract/);
+
+    db.exec(`
+      INSERT INTO checkpoints
+        (id, run_id, kind, status, prompt, runtime_schema_version,
+         lifecycle_state, owner_kind, owner_id, generation, payload_digest,
+         prompt_hash, allowed_responses_json, opened_at)
+        VALUES
+        ('good', 'r1', 'plan-approval', 'pending', 'approve?',
+         'beaver.runtime/v1', 'OPEN', 'run', 'r1', 0, 'sha256:payload',
+         'sha256:prompt', '{"kind":"selection"}', '2026-07-12');
+    `);
+    expect(() =>
+      db.exec(`
+        UPDATE checkpoints
+        SET lifecycle_state = 'DECIDED', status = 'answered', response = 'approve',
+            decided_at = '2026-07-12', decision_json = '{"kind":"selection"}',
+            approved_snapshot_hash = 'sha256:payload'
+        WHERE id = 'good';
+      `),
+    ).toThrow(/invalid beaver\.runtime\/v1 checkpoint contract/);
     closeDb(db);
   });
 
@@ -369,6 +432,7 @@ describe('runMigrations', () => {
         text: 'legacy item',
         status: 'pending',
       });
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 
       db.exec(`
         INSERT INTO runs (id, project_id, goal, status, started_at)
@@ -425,7 +489,23 @@ describe('runMigrations', () => {
     const db = openDb({ path: ':memory:' });
     try {
       fs.writeFileSync(path.join(dir, '008_missing_header.sql'), 'CREATE TABLE leaked (id TEXT);');
-      expect(() => runMigrations(db, dir)).toThrow(/must declare.*migration-transaction/);
+      expect(() => runMigrations(db, dir)).toThrow(/must declare.*runner/);
+      expect(listUserTables(db)).not.toContain('leaked');
+    } finally {
+      closeDb(db);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects self-owned transaction declarations from migration 008 onward', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'beaver-migration-self-header-'));
+    const db = openDb({ path: ':memory:' });
+    try {
+      fs.writeFileSync(
+        path.join(dir, '008_self.sql'),
+        '-- beaver:migration-transaction: self\nCREATE TABLE leaked (id TEXT);',
+      );
+      expect(() => runMigrations(db, dir)).toThrow(/self-owned transactions are legacy-only/);
       expect(listUserTables(db)).not.toContain('leaked');
     } finally {
       closeDb(db);

@@ -367,12 +367,15 @@ ALTER TABLE checkpoints ADD COLUMN node_run_id TEXT REFERENCES node_runs(id);
 ALTER TABLE checkpoints ADD COLUMN effect_id TEXT REFERENCES effect_receipts(id);
 ALTER TABLE checkpoints ADD COLUMN generation INTEGER CHECK (generation >= 0);
 ALTER TABLE checkpoints ADD COLUMN payload_digest TEXT;
+ALTER TABLE checkpoints ADD COLUMN payload_artifact_id TEXT;
 ALTER TABLE checkpoints ADD COLUMN prompt_hash TEXT;
+ALTER TABLE checkpoints ADD COLUMN allowed_responses_json TEXT;
 ALTER TABLE checkpoints ADD COLUMN actor_json TEXT;
 ALTER TABLE checkpoints ADD COLUMN opened_at TEXT;
 ALTER TABLE checkpoints ADD COLUMN deadline_at TEXT;
 ALTER TABLE checkpoints ADD COLUMN decided_at TEXT;
 ALTER TABLE checkpoints ADD COLUMN decision_json TEXT;
+ALTER TABLE checkpoints ADD COLUMN approved_snapshot_hash TEXT;
 ALTER TABLE checkpoints ADD COLUMN approval_grant_id TEXT REFERENCES approval_grants(id);
 
 UPDATE checkpoints
@@ -387,7 +390,90 @@ SET runtime_schema_version = 'legacy/v7',
     generation = rowid,
     payload_digest = 'legacy:' || id,
     prompt_hash = 'legacy:' || id,
+    allowed_responses_json = '{"kind":"legacy"}',
     opened_at = (SELECT started_at FROM runs WHERE runs.id = checkpoints.run_id);
+
+CREATE TRIGGER checkpoints_v1_contract_insert
+BEFORE INSERT ON checkpoints
+WHEN NEW.runtime_schema_version = 'beaver.runtime/v1'
+BEGIN
+  SELECT CASE WHEN
+    NEW.lifecycle_state IS NULL OR
+    NEW.owner_kind IS NULL OR NEW.owner_id IS NULL OR
+    NEW.generation IS NULL OR NEW.payload_digest IS NULL OR
+    NEW.prompt_hash IS NULL OR NEW.allowed_responses_json IS NULL OR
+    NEW.opened_at IS NULL OR
+    (NEW.owner_kind = 'run' AND (
+      NEW.owner_id <> NEW.run_id OR NEW.node_run_id IS NOT NULL OR NEW.effect_id IS NOT NULL
+    )) OR
+    (NEW.owner_kind = 'node' AND (
+      NEW.owner_id <> NEW.node_run_id OR NEW.effect_id IS NOT NULL OR
+      NOT EXISTS (
+        SELECT 1 FROM node_runs
+        WHERE id = NEW.node_run_id AND run_id = NEW.run_id
+      )
+    )) OR
+    (NEW.owner_kind = 'effect' AND (
+      NEW.owner_id <> NEW.effect_id OR NEW.node_run_id IS NULL OR
+      NOT EXISTS (
+        SELECT 1 FROM effect_receipts
+        WHERE id = NEW.effect_id AND run_id = NEW.run_id AND node_run_id = NEW.node_run_id
+      )
+    )) OR
+    (NEW.lifecycle_state = 'OPEN' AND (
+      NEW.status <> 'pending' OR NEW.response IS NOT NULL OR NEW.actor_json IS NOT NULL OR
+      NEW.decided_at IS NOT NULL OR NEW.decision_json IS NOT NULL OR
+      NEW.approved_snapshot_hash IS NOT NULL
+    )) OR
+    (NEW.lifecycle_state = 'DECIDED' AND (
+      NEW.status <> 'answered' OR NEW.response IS NULL OR NEW.actor_json IS NULL OR
+      NEW.decided_at IS NULL OR NEW.decision_json IS NULL OR
+      NEW.approved_snapshot_hash IS NULL
+    ))
+  THEN RAISE(ABORT, 'invalid beaver.runtime/v1 checkpoint contract') END;
+END;
+
+CREATE TRIGGER checkpoints_v1_contract_update
+BEFORE UPDATE ON checkpoints
+WHEN NEW.runtime_schema_version = 'beaver.runtime/v1'
+BEGIN
+  SELECT CASE WHEN
+    NEW.owner_kind IS NULL OR NEW.owner_id IS NULL OR
+    NEW.generation IS NULL OR NEW.payload_digest IS NULL OR
+    NEW.prompt_hash IS NULL OR NEW.allowed_responses_json IS NULL OR
+    NEW.opened_at IS NULL OR
+    NEW.owner_kind <> OLD.owner_kind OR NEW.owner_id <> OLD.owner_id OR
+    NEW.generation <> OLD.generation OR NEW.kind <> OLD.kind OR
+    NEW.payload_digest <> OLD.payload_digest OR NEW.prompt_hash <> OLD.prompt_hash OR
+    (NEW.owner_kind = 'run' AND (
+      NEW.owner_id <> NEW.run_id OR NEW.node_run_id IS NOT NULL OR NEW.effect_id IS NOT NULL
+    )) OR
+    (NEW.owner_kind = 'node' AND (
+      NEW.owner_id <> NEW.node_run_id OR NEW.effect_id IS NOT NULL OR
+      NOT EXISTS (
+        SELECT 1 FROM node_runs
+        WHERE id = NEW.node_run_id AND run_id = NEW.run_id
+      )
+    )) OR
+    (NEW.owner_kind = 'effect' AND (
+      NEW.owner_id <> NEW.effect_id OR NEW.node_run_id IS NULL OR
+      NOT EXISTS (
+        SELECT 1 FROM effect_receipts
+        WHERE id = NEW.effect_id AND run_id = NEW.run_id AND node_run_id = NEW.node_run_id
+      )
+    )) OR
+    (NEW.lifecycle_state = 'OPEN' AND (
+      NEW.status <> 'pending' OR NEW.response IS NOT NULL OR NEW.actor_json IS NOT NULL OR
+      NEW.decided_at IS NOT NULL OR NEW.decision_json IS NOT NULL OR
+      NEW.approved_snapshot_hash IS NOT NULL
+    )) OR
+    (NEW.lifecycle_state = 'DECIDED' AND (
+      NEW.status <> 'answered' OR NEW.response IS NULL OR NEW.actor_json IS NULL OR
+      NEW.decided_at IS NULL OR NEW.decision_json IS NULL OR
+      NEW.approved_snapshot_hash IS NULL
+    ))
+  THEN RAISE(ABORT, 'invalid beaver.runtime/v1 checkpoint contract') END;
+END;
 
 CREATE UNIQUE INDEX checkpoints_runtime_owner_generation_kind_idx
   ON checkpoints(owner_kind, owner_id, generation, kind)

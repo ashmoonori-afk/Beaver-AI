@@ -23,12 +23,15 @@ export const CheckpointRowSchema = z.object({
   effect_id: z.string().nullable(),
   generation: z.number().int().nonnegative(),
   payload_digest: z.string(),
+  payload_artifact_id: z.string().nullable(),
   prompt_hash: z.string(),
+  allowed_responses_json: z.string(),
   actor_json: z.string().nullable(),
   opened_at: z.string().nullable(),
   deadline_at: z.string().nullable(),
   decided_at: z.string().nullable(),
   decision_json: z.string().nullable(),
+  approved_snapshot_hash: z.string().nullable(),
   approval_grant_id: z.string().nullable(),
 });
 export type CheckpointRow = z.infer<typeof CheckpointRowSchema>;
@@ -47,7 +50,9 @@ export interface InsertCheckpointInput {
   effect_id?: string | null;
   generation?: number;
   payload_digest?: string;
+  payload_artifact_id?: string | null;
   prompt_hash?: string;
+  allowed_responses_json?: string;
   opened_at?: string;
   deadline_at?: string | null;
 }
@@ -60,8 +65,9 @@ export function insertCheckpoint(db: Db, input: InsertCheckpointInput): Checkpoi
     `INSERT INTO checkpoints (
        id, run_id, kind, status, prompt, runtime_schema_version,
        lifecycle_state, owner_kind, owner_id, node_run_id, effect_id,
-       generation, payload_digest, prompt_hash, opened_at, deadline_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       generation, payload_digest, payload_artifact_id, prompt_hash,
+       allowed_responses_json, opened_at, deadline_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     input.id,
     input.run_id,
@@ -76,7 +82,9 @@ export function insertCheckpoint(db: Db, input: InsertCheckpointInput): Checkpoi
     input.effect_id ?? null,
     generation,
     input.payload_digest ?? `legacy:${input.id}`,
+    input.payload_artifact_id ?? null,
     input.prompt_hash ?? `legacy:${input.id}`,
+    input.allowed_responses_json ?? JSON.stringify({ kind: 'legacy' }),
     input.opened_at ?? new Date().toISOString(),
     input.deadline_at ?? null,
   );
@@ -98,6 +106,7 @@ export function answerCheckpoint(db: Db, id: string, response: string): void {
     decision_json: JSON.stringify({ kind: 'selection', value: response }),
     actor_json: JSON.stringify({ principalId: 'legacy-local', authenticationMethod: 'legacy' }),
     decided_at: new Date().toISOString(),
+    approved_snapshot_hash: `legacy:${id}`,
   });
 }
 
@@ -107,6 +116,7 @@ export interface DecideCheckpointInput {
   decision_json: string;
   actor_json: string;
   decided_at: string;
+  approved_snapshot_hash: string;
   approval_grant_id?: string | null;
 }
 
@@ -115,7 +125,8 @@ export function decideCheckpoint(db: Db, input: DecideCheckpointInput): Checkpoi
     .prepare(
       `UPDATE checkpoints
        SET response = ?, status = 'answered', lifecycle_state = 'DECIDED',
-           decision_json = ?, actor_json = ?, decided_at = ?, approval_grant_id = ?
+           decision_json = ?, actor_json = ?, decided_at = ?, approval_grant_id = ?,
+           approved_snapshot_hash = ?
        WHERE id = ? AND lifecycle_state = 'OPEN' AND status = 'pending'`,
     )
     .run(
@@ -124,6 +135,7 @@ export function decideCheckpoint(db: Db, input: DecideCheckpointInput): Checkpoi
       input.actor_json,
       input.decided_at,
       input.approval_grant_id ?? null,
+      input.approved_snapshot_hash,
       input.id,
     );
   if (result.changes !== 1) {

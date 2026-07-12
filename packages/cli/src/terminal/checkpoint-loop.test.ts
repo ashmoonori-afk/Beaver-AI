@@ -7,10 +7,10 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   closeDb,
   getCheckpoint,
-  insertCheckpoint,
   insertProject,
   insertRun,
   openDb,
+  post,
   runMigrations,
 } from '@beaver-ai/core';
 
@@ -58,13 +58,11 @@ describe('runCheckpointLoop', () => {
       status: 'RUNNING',
       started_at: new Date().toISOString(),
     });
-    insertCheckpoint(db, {
-      id: 'cp-test',
-      run_id: 'r-test',
+    const checkpointId = post(db, {
+      runId: 'r-test',
       kind: 'plan-approval',
-      status: 'pending',
       prompt: 'Approve this plan?',
-    });
+    }).id;
     closeDb(db);
 
     const output: string[] = [];
@@ -87,7 +85,7 @@ describe('runCheckpointLoop', () => {
     await loop;
 
     const checkDb = openDb({ path: dbPath });
-    expect(getCheckpoint(checkDb, 'cp-test')).toMatchObject({
+    expect(getCheckpoint(checkDb, checkpointId)).toMatchObject({
       status: 'answered',
       response: 'approve',
     });

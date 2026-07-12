@@ -17,9 +17,23 @@ export function listWorkflowEventsSince(
   afterEventId: number,
   limit = 5_000,
 ): WorkflowEventEnvelope[] {
-  return listEventsSince(db, runId, afterEventId, limit)
-    .filter((row) => row.spec_version === 'beaver.event/v1')
-    .map((row) => workflowEventFromRow(row));
+  const events: WorkflowEventEnvelope[] = [];
+  let cursor = afterEventId;
+  const scanBatchSize = Math.min(5_000, Math.max(100, limit));
+  while (events.length < limit) {
+    const rows = listEventsSince(db, runId, cursor, scanBatchSize);
+    if (rows.length === 0) break;
+    for (const row of rows) {
+      cursor = row.id;
+      assertSupportedSpecVersion(row.spec_version, row.id);
+      if (row.spec_version === 'beaver.event/v1') {
+        events.push(workflowEventFromRow(row));
+        if (events.length === limit) break;
+      }
+    }
+    if (rows.length < scanBatchSize) break;
+  }
+  return events;
 }
 
 export async function* followWorkflowEvents(
@@ -39,7 +53,14 @@ export async function* followWorkflowEvents(
     }
     for (const row of rows) {
       cursor = row.id;
+      assertSupportedSpecVersion(row.spec_version, row.id);
       if (row.spec_version === 'beaver.event/v1') yield workflowEventFromRow(row);
     }
+  }
+}
+
+function assertSupportedSpecVersion(specVersion: string, eventId: number): void {
+  if (specVersion !== 'beaver.event/v1' && specVersion !== 'beaver.event/legacy-v0') {
+    throw new Error(`followWorkflowEvents: unsupported event spec '${specVersion}' at ${eventId}`);
   }
 }

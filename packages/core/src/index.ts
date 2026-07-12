@@ -120,14 +120,31 @@ export * from './workspace/dao/runs.js';
 export * from './workspace/dao/plans.js';
 export * from './workspace/dao/tasks.js';
 export * from './workspace/dao/agents.js';
-export * from './workspace/dao/events.js';
-export * from './workspace/dao/checkpoints.js';
+export {
+  EventRowSchema,
+  insertEvent,
+  getEvent,
+  listEventsByRun,
+  listEventsSince,
+  listEventsByType,
+} from './workspace/dao/events.js';
+export type { EventRow, InsertEventInput } from './workspace/dao/events.js';
+export {
+  CheckpointRowSchema,
+  getCheckpoint,
+  listPendingCheckpoints,
+  getCheckpointByOwnerGeneration,
+  nextCheckpointGeneration,
+} from './workspace/dao/checkpoints.js';
+export type { CheckpointRow } from './workspace/dao/checkpoints.js';
 export * from './workspace/dao/costs.js';
 export * from './workspace/dao/rate_table.js';
 export * from './workspace/dao/prd_runs.js';
 export * from './workspace/dao/prd_tasks.js';
 export * from './workspace/dao/log_lines.js';
 export * from './workspace/dao/cost_ticks.js';
+export * from './workspace/dao/workflow-definitions.js';
+export * from './workspace/dao/workflow-versions.js';
 
 // prd/ (v0.2 — author + render + freeze + parse + dispatcher + reviewer)
 export * from './prd/render.js';

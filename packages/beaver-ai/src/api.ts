@@ -18,7 +18,7 @@ import {
   CodexAdapter,
   DEFAULT_ROLE_PROMPTS,
   PlanSchema,
-  answerCheckpoint,
+  answer as answerCheckpoint,
   closeDb,
   dispatchPrdTasks,
   getRun,

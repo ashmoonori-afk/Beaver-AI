@@ -155,9 +155,13 @@ describe('checkpoint primitive', () => {
   it('persists authenticated actor metadata with the first decision', () => {
     const { id } = post(db, { kind: 'plan-approval', runId: 'r1', prompt: 'q' });
     answer(db, id, 'approve', {
-      principalId: 'developer-1',
-      authenticationMethod: 'local-tty',
-      sessionId: 'tty-1',
+      actor: {
+        principalId: 'developer-1',
+        authenticationMethod: 'local-tty',
+        sessionId: 'tty-1',
+      },
+      generation: getCheckpoint(db, id)!.generation,
+      payloadDigest: getCheckpoint(db, id)!.payload_digest,
     });
     expect(JSON.parse(getCheckpoint(db, id)?.actor_json ?? '{}')).toEqual({
       principalId: 'developer-1',
@@ -170,11 +174,21 @@ describe('checkpoint primitive', () => {
     db.prepare(
       "UPDATE runs SET runtime_schema_version = 'beaver.runtime/v1' WHERE id = 'r1'",
     ).run();
-    const { id } = post(db, { kind: 'plan-approval', runId: 'r1', prompt: 'q' });
-    expect(() => answer(db, id, 'approve')).toThrow(/authenticated actor/);
+    const { id } = post(db, {
+      kind: 'plan-approval',
+      runId: 'r1',
+      prompt: 'q',
+      generation: 0,
+      payloadDigest: 'sha256:approval',
+    });
+    expect(() => answer(db, id, 'approve')).toThrow(/bound answer context/);
     answer(db, id, 'approve', {
-      principalId: 'developer-1',
-      authenticationMethod: 'local-tty',
+      actor: {
+        principalId: 'developer-1',
+        authenticationMethod: 'local-tty',
+      },
+      generation: 0,
+      payloadDigest: 'sha256:approval',
     });
     expect(listEventsByType(db, 'r1', 'checkpoint.opened')[0]?.spec_version).toBe(
       'beaver.event/v1',
@@ -182,6 +196,15 @@ describe('checkpoint primitive', () => {
     expect(listEventsByType(db, 'r1', 'checkpoint.decided')[0]?.spec_version).toBe(
       'beaver.event/v1',
     );
+    expect(getCheckpoint(db, id)).toMatchObject({
+      approved_snapshot_hash: 'sha256:approval',
+      payload_artifact_id: null,
+    });
+    expect(JSON.parse(getCheckpoint(db, id)?.allowed_responses_json ?? '{}')).toEqual({
+      schemaVersion: 'beaver.checkpoint-response/v1',
+      kind: 'selection-or-comment',
+      values: ['approve', 'reject'],
+    });
   });
 
   it('accepts only the declared effect disposition vocabulary', () => {
@@ -191,8 +214,8 @@ describe('checkpoint primitive', () => {
       prompt: 'reconcile?',
       owner: { kind: 'effect', runId: 'r1', nodeRunId: 'node-1', effectId: 'effect-1' },
     });
-    expect(() => answer(db, id, 'retry')).toThrow();
-    answer(db, id, 'abort');
+    expect(() => answer(db, id, 'retry')).toThrow(/evidence-bound recovery API/);
+    expect(() => answer(db, id, 'abort')).toThrow(/evidence-bound recovery API/);
   });
 
   it('goal-refinement (Phase 7) accepts approve / reject / comment:<text>', () => {

@@ -75,13 +75,16 @@ export function runMigrations(
     }
     const sql = fs.readFileSync(path.join(dir, file), 'utf8');
     const owner = transactionOwner(name, sql);
+    let didApply = true;
     if (owner === 'runner') {
-      applyRunnerOwnedMigration(db, name, sql, insert, options);
+      didApply = applyRunnerOwnedMigration(db, name, sql, insert, options);
     } else {
       db.exec(sql);
       insert.run(name, new Date().toISOString());
     }
-    applied.push(name);
+    alreadyApplied.add(name);
+    if (didApply) applied.push(name);
+    else skipped.push(name);
   }
 
   return { applied, skipped };
@@ -91,12 +94,12 @@ function transactionOwner(name: string, sql: string): TransactionOwner {
   const declared = TRANSACTION_HEADER.exec(sql)?.[1] as 'runner' | 'self' | undefined;
   const numericPrefix = Number.parseInt(name.match(/^(\d+)/)?.[1] ?? '', 10);
   if (Number.isFinite(numericPrefix) && numericPrefix >= DECLARATION_REQUIRED_FROM) {
-    if (declared === undefined) {
+    if (declared !== 'runner') {
       throw new Error(
-        `migration ${name} must declare '-- beaver:migration-transaction: runner' or 'self'`,
+        `migration ${name} must declare '-- beaver:migration-transaction: runner'; self-owned transactions are legacy-only`,
       );
     }
-    return declared;
+    return 'runner';
   }
   return declared ?? 'legacy';
 }
@@ -107,13 +110,19 @@ function applyRunnerOwnedMigration(
   sql: string,
   marker: ReturnType<Db['prepare']>,
   options: RunMigrationsOptions,
-): void {
+): boolean {
   db.exec('BEGIN IMMEDIATE');
   try {
+    const markerExists = db.prepare('SELECT 1 FROM _migrations WHERE name = ?').get(name);
+    if (markerExists) {
+      db.exec('COMMIT');
+      return false;
+    }
     db.exec(sql);
     options.afterRunnerSqlBeforeMarker?.(name);
     marker.run(name, new Date().toISOString());
     db.exec('COMMIT');
+    return true;
   } catch (error) {
     try {
       db.exec('ROLLBACK');

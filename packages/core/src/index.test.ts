@@ -66,7 +66,7 @@ describe('@beaver-ai/core barrel', () => {
     expect(typeof core.insertTask).toBe('function');
     expect(typeof core.insertAgent).toBe('function');
     expect(typeof core.insertEvent).toBe('function');
-    expect(typeof core.insertCheckpoint).toBe('function');
+    expect(typeof core.post).toBe('function');
     expect(typeof core.insertCost).toBe('function');
     expect(typeof core.insertRate).toBe('function');
   });
@@ -80,6 +80,10 @@ describe('@beaver-ai/core barrel', () => {
   it('does not expose a raw checkpoint status mutator that can reopen decisions', () => {
     const c = core as Record<string, unknown>;
     expect(c.updateCheckpointStatus).toBeUndefined();
+    expect(c.insertCheckpoint).toBeUndefined();
+    expect(c.answerCheckpoint).toBeUndefined();
+    expect(c.decideCheckpoint).toBeUndefined();
+    expect(c.insertWorkflowEventRow).toBeUndefined();
   });
 
   it('exposes both adapters, hook + shim install, and the audit', () => {
