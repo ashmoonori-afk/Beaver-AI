@@ -115,6 +115,18 @@ describe('@beaver-ai/core barrel', () => {
     expect(core.RuntimeLeaseError).toBeDefined();
   });
 
+  it('exposes guarded effects, fenced workspaces, and immutable evidence bundles', () => {
+    expect(core.GuardRegistry).toBeDefined();
+    expect(typeof core.issueCapabilityLease).toBe('function');
+    expect(typeof core.prepareEffect).toBe('function');
+    expect(typeof core.dispatchPreparedEffect).toBe('function');
+    expect(core.WorkspaceManager).toBeDefined();
+    expect(typeof core.createNodeWorkspaceGitAdapter).toBe('function');
+    expect(typeof core.createEvidenceBundle).toBe('function');
+    expect(typeof core.verifyEvidenceBundle).toBe('function');
+    expect(typeof core.assertEvidenceBundlePass).toBe('function');
+  });
+
   it('exposes the immutable prompt registry and resolver', () => {
     expect(typeof core.compilePromptRegistry).toBe('function');
     expect(typeof core.resolvePromptPreset).toBe('function');

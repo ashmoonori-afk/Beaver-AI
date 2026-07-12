@@ -46,6 +46,7 @@ export * from './cost/metered-adapter.js';
 export * from './agent-runtime/schema.js';
 export * from './agent-runtime/lifecycle.js';
 export * from './agent-runtime/worktree.js';
+export * from './agent-runtime/workspace-manager.js';
 
 // agent-baseline/
 export * from './agent-baseline/render.js';
@@ -160,6 +161,10 @@ export * from './workflow/adapters/prd.js';
 export * from './runtime/errors.js';
 export * from './runtime/lease.js';
 export * from './runtime/invocation.js';
+export * from './runtime/guard-effects.js';
+
+// verification/ — immutable proof bundles and durable success gates
+export * from './verification/evidence-bundle.js';
 
 // prompts/v1 — serializable Senpi-inspired registry and fail-closed resolver
 export * from './prompts/v1/registry.js';

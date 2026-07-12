@@ -85,6 +85,17 @@ describe('appendWorkflowEvent', () => {
     expect(listWorkflowEventsSince(db, 'r1', 0)).toEqual([event]);
   });
 
+  it('enforces v1 event append-only semantics against raw SQL writers', () => {
+    const event = append();
+    expect(() =>
+      db.prepare("UPDATE events SET source = 'tampered' WHERE id = ?").run(event.id),
+    ).toThrow(/append-only/);
+    expect(() => db.prepare('DELETE FROM events WHERE id = ?').run(event.id)).toThrow(
+      /append-only/,
+    );
+    expect(listWorkflowEventsSince(db, 'r1', 0)).toEqual([event]);
+  });
+
   it('rolls the event back when its projection write fails', () => {
     expect(() =>
       appendWorkflowEvent(

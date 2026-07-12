@@ -315,6 +315,15 @@ const TrustedCheckpointActorSchema = z
   })
   .strict();
 
+export function parseTrustedCheckpointActor(value: unknown): TrustedCheckpointActor {
+  const parsed = TrustedCheckpointActorSchema.parse(value);
+  return {
+    principalId: parsed.principalId,
+    authenticationMethod: parsed.authenticationMethod,
+    ...(parsed.sessionId === undefined ? {} : { sessionId: parsed.sessionId }),
+  };
+}
+
 export interface AnswerCheckpointContext {
   actor: TrustedCheckpointActor;
   generation: number;

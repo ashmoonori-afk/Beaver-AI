@@ -175,11 +175,14 @@ CREATE INDEX node_attempts_claim_idx
 CREATE TABLE attempt_workspaces (
   id                  TEXT PRIMARY KEY,
   attempt_id          TEXT NOT NULL UNIQUE REFERENCES node_attempts(id),
+  generation          INTEGER NOT NULL DEFAULT 1 CHECK (generation >= 1),
   repo_root_realpath  TEXT NOT NULL,
   worktree_path       TEXT NOT NULL,
   worktree_realpath   TEXT,
+  record_hash         TEXT,
   branch              TEXT NOT NULL,
   base_commit         TEXT NOT NULL,
+  base_tree           TEXT,
   head_commit         TEXT,
   tree_hash           TEXT,
   status              TEXT NOT NULL CHECK (
@@ -193,6 +196,86 @@ CREATE TABLE attempt_workspaces (
 
 CREATE INDEX attempt_workspaces_status_idx ON attempt_workspaces(status, updated_at);
 CREATE UNIQUE INDEX attempt_workspaces_path_idx ON attempt_workspaces(worktree_path);
+
+CREATE TRIGGER attempt_workspaces_contract_insert
+BEFORE INSERT ON attempt_workspaces
+WHEN
+  NEW.status <> 'UNCERTAIN' OR
+  NEW.worktree_realpath IS NOT NULL OR NEW.record_hash IS NOT NULL OR
+  NEW.base_tree IS NOT NULL OR NEW.head_commit IS NOT NULL OR NEW.tree_hash IS NOT NULL OR
+  NEW.preserved_at IS NOT NULL OR NEW.removed_at IS NOT NULL OR
+  NOT EXISTS (SELECT 1 FROM node_attempts WHERE id = NEW.attempt_id)
+BEGIN
+  SELECT RAISE(ABORT, 'invalid attempt workspace allocation intent');
+END;
+
+CREATE TRIGGER attempt_workspaces_observed_identity_immutable
+BEFORE UPDATE ON attempt_workspaces
+WHEN
+  (OLD.worktree_realpath IS NOT NULL AND NEW.worktree_realpath IS NOT OLD.worktree_realpath) OR
+  (OLD.record_hash IS NOT NULL AND NEW.record_hash IS NOT OLD.record_hash) OR
+  (OLD.base_tree IS NOT NULL AND NEW.base_tree IS NOT OLD.base_tree)
+BEGIN
+  SELECT RAISE(ABORT, 'observed attempt workspace identity is immutable');
+END;
+
+CREATE TRIGGER attempt_workspaces_identity_immutable
+BEFORE UPDATE ON attempt_workspaces
+WHEN
+  NEW.id IS NOT OLD.id OR
+  NEW.attempt_id IS NOT OLD.attempt_id OR
+  NEW.generation IS NOT OLD.generation OR
+  NEW.repo_root_realpath IS NOT OLD.repo_root_realpath OR
+  NEW.worktree_path IS NOT OLD.worktree_path OR
+  NEW.branch IS NOT OLD.branch OR
+  NEW.base_commit IS NOT OLD.base_commit OR
+  NEW.created_at IS NOT OLD.created_at
+BEGIN
+  SELECT RAISE(ABORT, 'attempt workspace identity is immutable');
+END;
+
+CREATE TRIGGER attempt_workspaces_status_transition
+BEFORE UPDATE OF status ON attempt_workspaces
+WHEN NOT (
+  NEW.status = OLD.status OR
+  (OLD.status = 'UNCERTAIN' AND NEW.status IN (
+    'ALLOCATED', 'DIRTY', 'COMMITTED', 'PRESERVED', 'REMOVED'
+  )) OR
+  (OLD.status IN ('ALLOCATED', 'DIRTY', 'COMMITTED') AND NEW.status IN (
+    'ALLOCATED', 'DIRTY', 'COMMITTED', 'UNCERTAIN', 'PRESERVED'
+  ))
+)
+BEGIN
+  SELECT RAISE(ABORT, 'invalid attempt workspace status transition');
+END;
+
+CREATE TRIGGER attempt_workspaces_status_metadata
+BEFORE UPDATE ON attempt_workspaces
+WHEN
+  (NEW.status = 'PRESERVED' AND NEW.preserved_at IS NULL) OR
+  (NEW.status = 'REMOVED' AND NEW.removed_at IS NULL) OR
+  (NEW.status IN ('ALLOCATED', 'DIRTY', 'COMMITTED', 'PRESERVED') AND (
+    NEW.worktree_realpath IS NULL OR NEW.record_hash IS NULL OR NEW.base_tree IS NULL
+  )) OR
+  (NEW.status NOT IN ('PRESERVED', 'REMOVED', 'UNCERTAIN') AND (
+    NEW.preserved_at IS NOT NULL OR NEW.removed_at IS NOT NULL
+  ))
+BEGIN
+  SELECT RAISE(ABORT, 'invalid attempt workspace status metadata');
+END;
+
+CREATE TRIGGER attempt_workspaces_terminal_immutable
+BEFORE UPDATE ON attempt_workspaces
+WHEN OLD.status IN ('PRESERVED', 'REMOVED')
+BEGIN
+  SELECT RAISE(ABORT, 'terminal attempt workspace is immutable');
+END;
+
+CREATE TRIGGER attempt_workspaces_immutable_delete
+BEFORE DELETE ON attempt_workspaces
+BEGIN
+  SELECT RAISE(ABORT, 'attempt workspaces are append-only');
+END;
 
 CREATE TABLE provider_invocations (
   id                    TEXT PRIMARY KEY,
@@ -341,7 +424,7 @@ CREATE TABLE guard_decisions (
   phase                        TEXT NOT NULL CHECK (
     phase IN ('run.preflight', 'route.before-approval', 'node.before-invoke', 'effect.before-execute')
   ),
-  decision                     TEXT NOT NULL CHECK (decision IN ('allow', 'deny', 'require-approval')),
+  decision                     TEXT NOT NULL CHECK (decision IN ('allow', 'deny', 'approval-required')),
   idempotency_key              TEXT NOT NULL UNIQUE,
   payload_digest               TEXT NOT NULL,
   policy_snapshot_hash         TEXT NOT NULL,
@@ -409,6 +492,350 @@ CREATE INDEX effect_receipts_reconcile_idx
   ON effect_receipts(status, updated_at);
 CREATE INDEX effect_receipts_parent_idx ON effect_receipts(parent_effect_id);
 
+-- Capability, guard, approval, and effect rows are the privileged-effect
+-- authority chain. Application fencing is necessary but not sufficient: a
+-- stale or accidental raw SQL writer must fail at the database boundary too.
+CREATE UNIQUE INDEX capability_leases_one_active_idx
+  ON capability_leases(attempt_id)
+  WHERE status = 'ACTIVE';
+
+CREATE TRIGGER capability_leases_contract_insert
+BEFORE INSERT ON capability_leases
+WHEN
+  NEW.status <> 'ACTIVE' OR
+  json_valid(NEW.capabilities_json) <> 1 OR
+  json_type(NEW.capabilities_json) <> 'array' OR
+  json_array_length(NEW.capabilities_json) < 1 OR
+  json_valid(NEW.scope_json) <> 1 OR
+  json_type(NEW.scope_json) <> 'object' OR
+  julianday(NEW.issued_at) IS NULL OR julianday(NEW.expires_at) IS NULL OR
+  julianday(NEW.expires_at) <= julianday(NEW.issued_at) OR
+  NEW.revoked_at IS NOT NULL OR NEW.revoke_reason IS NOT NULL OR
+  NOT EXISTS (
+    SELECT 1
+    FROM node_attempts AS attempt
+    JOIN node_runs AS node ON node.id = attempt.node_run_id
+    WHERE attempt.id = NEW.attempt_id
+      AND node.id = NEW.node_run_id
+      AND node.run_id = NEW.run_id
+      AND attempt.lease_epoch = NEW.epoch
+      AND attempt.lease_expires_at IS NOT NULL
+      AND julianday(NEW.expires_at) <= julianday(attempt.lease_expires_at)
+  )
+BEGIN
+  SELECT RAISE(ABORT, 'invalid capability lease contract');
+END;
+
+CREATE TRIGGER capability_leases_identity_immutable
+BEFORE UPDATE ON capability_leases
+WHEN
+  NEW.id IS NOT OLD.id OR
+  NEW.run_id IS NOT OLD.run_id OR
+  NEW.node_run_id IS NOT OLD.node_run_id OR
+  NEW.attempt_id IS NOT OLD.attempt_id OR
+  NEW.generation IS NOT OLD.generation OR
+  NEW.epoch IS NOT OLD.epoch OR
+  NEW.capabilities_json IS NOT OLD.capabilities_json OR
+  NEW.scope_json IS NOT OLD.scope_json OR
+  NEW.policy_snapshot_hash IS NOT OLD.policy_snapshot_hash OR
+  NEW.issuer IS NOT OLD.issuer OR
+  NEW.issued_at IS NOT OLD.issued_at OR
+  NEW.expires_at IS NOT OLD.expires_at
+BEGIN
+  SELECT RAISE(ABORT, 'capability lease identity is immutable');
+END;
+
+CREATE TRIGGER capability_leases_status_transition
+BEFORE UPDATE ON capability_leases
+WHEN NOT (
+  NEW.status = OLD.status OR
+  (OLD.status = 'ACTIVE' AND NEW.status IN ('REVOKED', 'EXPIRED'))
+)
+BEGIN
+  SELECT RAISE(ABORT, 'invalid capability lease status transition');
+END;
+
+CREATE TRIGGER capability_leases_status_metadata
+BEFORE UPDATE ON capability_leases
+WHEN
+  (NEW.status = 'ACTIVE' AND (NEW.revoked_at IS NOT NULL OR NEW.revoke_reason IS NOT NULL)) OR
+  ((NEW.revoked_at IS NULL) <> (NEW.revoke_reason IS NULL)) OR
+  (NEW.status = 'REVOKED' AND (NEW.revoked_at IS NULL OR NEW.revoke_reason IS NULL))
+BEGIN
+  SELECT RAISE(ABORT, 'invalid capability lease status metadata');
+END;
+
+CREATE TRIGGER capability_leases_immutable_delete
+BEFORE DELETE ON capability_leases
+BEGIN
+  SELECT RAISE(ABORT, 'capability leases are append-only authority records');
+END;
+
+CREATE TRIGGER guard_decisions_contract_insert
+BEFORE INSERT ON guard_decisions
+WHEN
+  NEW.approval_grant_id IS NOT NULL OR
+  (NEW.detail_json IS NOT NULL AND json_valid(NEW.detail_json) <> 1) OR
+  ((NEW.capability_lease_id IS NULL) <> (NEW.capability_lease_generation IS NULL)) OR
+  (NEW.decision = 'approval-required' AND NEW.capability_lease_id IS NULL) OR
+  (NEW.phase IN ('node.before-invoke', 'effect.before-execute') AND (
+    NEW.node_run_id IS NULL OR NEW.attempt_id IS NULL
+  )) OR
+  (NEW.phase = 'effect.before-execute' AND NEW.capability_lease_id IS NULL) OR
+  (NEW.attempt_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1
+    FROM node_attempts AS attempt
+    JOIN node_runs AS node ON node.id = attempt.node_run_id
+    WHERE attempt.id = NEW.attempt_id
+      AND node.id = NEW.node_run_id
+      AND node.run_id = NEW.run_id
+  )) OR
+  (NEW.invocation_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM provider_invocations AS invocation
+    WHERE invocation.id = NEW.invocation_id
+      AND invocation.run_id = NEW.run_id
+      AND invocation.node_run_id = NEW.node_run_id
+      AND invocation.attempt_id = NEW.attempt_id
+  )) OR
+  (NEW.capability_lease_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM capability_leases AS capability
+    WHERE capability.id = NEW.capability_lease_id
+      AND capability.generation = NEW.capability_lease_generation
+      AND capability.run_id = NEW.run_id
+      AND capability.node_run_id = NEW.node_run_id
+      AND capability.attempt_id = NEW.attempt_id
+      AND capability.policy_snapshot_hash = NEW.policy_snapshot_hash
+  ))
+BEGIN
+  SELECT RAISE(ABORT, 'invalid guard decision contract');
+END;
+
+CREATE TRIGGER guard_decisions_immutable_update
+BEFORE UPDATE ON guard_decisions
+WHEN
+  NEW.id IS NOT OLD.id OR
+  NEW.run_id IS NOT OLD.run_id OR
+  NEW.node_run_id IS NOT OLD.node_run_id OR
+  NEW.attempt_id IS NOT OLD.attempt_id OR
+  NEW.invocation_id IS NOT OLD.invocation_id OR
+  NEW.phase IS NOT OLD.phase OR
+  NEW.decision IS NOT OLD.decision OR
+  NEW.idempotency_key IS NOT OLD.idempotency_key OR
+  NEW.payload_digest IS NOT OLD.payload_digest OR
+  NEW.policy_snapshot_hash IS NOT OLD.policy_snapshot_hash OR
+  NEW.capability_lease_id IS NOT OLD.capability_lease_id OR
+  NEW.capability_lease_generation IS NOT OLD.capability_lease_generation OR
+  NEW.reason_code IS NOT OLD.reason_code OR
+  NEW.detail_json IS NOT OLD.detail_json OR
+  NEW.created_at IS NOT OLD.created_at OR
+  (OLD.approval_grant_id IS NOT NULL AND NEW.approval_grant_id IS NOT OLD.approval_grant_id) OR
+  (OLD.approval_grant_id IS NULL AND NEW.approval_grant_id IS NULL) OR
+  (NEW.approval_grant_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM approval_grants AS approval
+    WHERE approval.id = NEW.approval_grant_id
+      AND approval.guard_decision_id = OLD.id
+  ))
+BEGIN
+  SELECT RAISE(ABORT, 'guard decisions are immutable except one approval binding');
+END;
+
+CREATE TRIGGER guard_decisions_immutable_delete
+BEFORE DELETE ON guard_decisions
+BEGIN
+  SELECT RAISE(ABORT, 'guard decisions are append-only');
+END;
+
+CREATE TRIGGER approval_grants_contract_insert
+BEFORE INSERT ON approval_grants
+WHEN
+  NEW.allowed_response <> 'approve' OR
+  NEW.revoked_at IS NOT NULL OR
+  json_valid(NEW.actor_json) <> 1 OR
+  NOT EXISTS (
+    SELECT 1
+    FROM guard_decisions AS decision
+    JOIN capability_leases AS previous_capability
+      ON previous_capability.id = decision.capability_lease_id
+     AND previous_capability.generation = decision.capability_lease_generation
+    JOIN capability_leases AS elevated_capability
+      ON elevated_capability.id = NEW.capability_lease_id
+     AND elevated_capability.generation = NEW.capability_lease_generation
+    JOIN checkpoints AS checkpoint ON checkpoint.id = NEW.checkpoint_id
+    WHERE decision.id = NEW.guard_decision_id
+      AND decision.decision = 'approval-required'
+      AND decision.approval_grant_id IS NULL
+      AND decision.payload_digest = NEW.payload_digest
+      AND decision.policy_snapshot_hash = NEW.policy_snapshot_hash
+      AND elevated_capability.attempt_id = previous_capability.attempt_id
+      AND elevated_capability.generation = previous_capability.generation + 1
+      AND elevated_capability.policy_snapshot_hash = NEW.policy_snapshot_hash
+      AND elevated_capability.issuer LIKE 'approval:%'
+      AND checkpoint.run_id = decision.run_id
+      AND checkpoint.lifecycle_state = 'DECIDED'
+      AND checkpoint.status = 'answered'
+      AND checkpoint.response = 'approve'
+      AND checkpoint.actor_json = NEW.actor_json
+      AND checkpoint.approved_snapshot_hash = checkpoint.payload_digest
+      AND checkpoint.approval_grant_id IS NULL
+  )
+BEGIN
+  SELECT RAISE(ABORT, 'invalid approval grant contract');
+END;
+
+CREATE TRIGGER approval_grants_immutable_update
+BEFORE UPDATE ON approval_grants
+WHEN
+  NEW.id IS NOT OLD.id OR
+  NEW.checkpoint_id IS NOT OLD.checkpoint_id OR
+  NEW.guard_decision_id IS NOT OLD.guard_decision_id OR
+  NEW.capability_lease_id IS NOT OLD.capability_lease_id OR
+  NEW.capability_lease_generation IS NOT OLD.capability_lease_generation OR
+  NEW.payload_digest IS NOT OLD.payload_digest OR
+  NEW.policy_snapshot_hash IS NOT OLD.policy_snapshot_hash OR
+  NEW.allowed_response IS NOT OLD.allowed_response OR
+  NEW.actor_json IS NOT OLD.actor_json OR
+  NEW.granted_at IS NOT OLD.granted_at OR
+  (OLD.revoked_at IS NOT NULL AND NEW.revoked_at IS NOT OLD.revoked_at)
+BEGIN
+  SELECT RAISE(ABORT, 'approval grant identity is immutable');
+END;
+
+CREATE TRIGGER approval_grants_immutable_delete
+BEFORE DELETE ON approval_grants
+BEGIN
+  SELECT RAISE(ABORT, 'approval grants are append-only');
+END;
+
+CREATE TRIGGER effect_receipts_contract_insert
+BEFORE INSERT ON effect_receipts
+WHEN EXISTS (
+  SELECT 1 FROM runs
+  WHERE id = NEW.run_id AND runtime_schema_version = 'beaver.runtime/v1'
+) AND (
+  NEW.status NOT IN ('PREPARED', 'DENIED') OR
+  NEW.capability_lease_id IS NULL OR NEW.capability_lease_generation IS NULL OR
+  NEW.guard_decision_id IS NULL OR
+  (NEW.reconciliation_json IS NOT NULL AND json_valid(NEW.reconciliation_json) <> 1) OR
+  (NEW.status = 'PREPARED' AND (
+    NEW.completed_at IS NOT NULL OR NEW.external_id IS NOT NULL OR
+    NEW.result_digest IS NOT NULL OR NEW.uncertainty_reason IS NOT NULL
+  )) OR
+  (NEW.status = 'DENIED' AND NEW.completed_at IS NULL) OR
+  (NEW.status = 'DENIED' AND NEW.approval_grant_id IS NOT NULL) OR
+  NEW.parent_effect_id = NEW.id OR
+  NOT EXISTS (
+    SELECT 1
+    FROM node_attempts AS attempt
+    JOIN node_runs AS node ON node.id = attempt.node_run_id
+    WHERE attempt.id = NEW.attempt_id
+      AND node.id = NEW.node_run_id
+      AND node.run_id = NEW.run_id
+      AND attempt.lease_owner = NEW.lease_owner
+      AND attempt.lease_epoch = NEW.lease_epoch
+  ) OR
+  NOT EXISTS (
+    SELECT 1 FROM capability_leases AS capability
+    WHERE capability.id = NEW.capability_lease_id
+      AND capability.generation = NEW.capability_lease_generation
+      AND capability.run_id = NEW.run_id
+      AND capability.node_run_id = NEW.node_run_id
+      AND capability.attempt_id = NEW.attempt_id
+      AND capability.policy_snapshot_hash = NEW.policy_snapshot_hash
+  ) OR
+  NOT EXISTS (
+    SELECT 1 FROM guard_decisions AS decision
+    WHERE decision.id = NEW.guard_decision_id
+      AND decision.phase = 'effect.before-execute'
+      AND decision.run_id = NEW.run_id
+      AND decision.node_run_id = NEW.node_run_id
+      AND decision.attempt_id = NEW.attempt_id
+      AND decision.invocation_id IS NEW.invocation_id
+      AND decision.payload_digest = NEW.request_digest
+      AND decision.policy_snapshot_hash = NEW.policy_snapshot_hash
+      AND decision.capability_lease_id = NEW.capability_lease_id
+      AND decision.capability_lease_generation = NEW.capability_lease_generation
+      AND (
+        (NEW.status = 'DENIED' AND decision.decision = 'deny') OR
+        (NEW.status = 'PREPARED' AND decision.decision IN ('allow', 'approval-required'))
+      )
+      AND (decision.decision <> 'approval-required' OR NEW.approval_grant_id IS NOT NULL)
+  ) OR
+  (NEW.approval_grant_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM approval_grants AS approval
+    WHERE approval.id = NEW.approval_grant_id
+      AND approval.capability_lease_id = NEW.capability_lease_id
+      AND approval.capability_lease_generation = NEW.capability_lease_generation
+      AND approval.payload_digest = NEW.request_digest
+      AND approval.policy_snapshot_hash = NEW.policy_snapshot_hash
+      AND approval.allowed_response = 'approve'
+      AND approval.revoked_at IS NULL
+  ))
+)
+BEGIN
+  SELECT RAISE(ABORT, 'invalid effect receipt contract');
+END;
+
+CREATE TRIGGER effect_receipts_identity_immutable
+BEFORE UPDATE ON effect_receipts
+WHEN
+  NEW.id IS NOT OLD.id OR
+  NEW.run_id IS NOT OLD.run_id OR
+  NEW.node_run_id IS NOT OLD.node_run_id OR
+  NEW.attempt_id IS NOT OLD.attempt_id OR
+  NEW.invocation_id IS NOT OLD.invocation_id OR
+  NEW.effect_key IS NOT OLD.effect_key OR
+  NEW.kind IS NOT OLD.kind OR
+  NEW.request_digest IS NOT OLD.request_digest OR
+  NEW.policy_snapshot_hash IS NOT OLD.policy_snapshot_hash OR
+  NEW.lease_owner IS NOT OLD.lease_owner OR
+  NEW.lease_epoch IS NOT OLD.lease_epoch OR
+  NEW.capability_lease_id IS NOT OLD.capability_lease_id OR
+  NEW.capability_lease_generation IS NOT OLD.capability_lease_generation OR
+  NEW.guard_decision_id IS NOT OLD.guard_decision_id OR
+  NEW.approval_grant_id IS NOT OLD.approval_grant_id OR
+  NEW.parent_effect_id IS NOT OLD.parent_effect_id OR
+  NEW.prepared_at IS NOT OLD.prepared_at
+BEGIN
+  SELECT RAISE(ABORT, 'effect receipt request identity is immutable');
+END;
+
+CREATE TRIGGER effect_receipts_status_transition
+BEFORE UPDATE OF status ON effect_receipts
+WHEN NOT (
+  NEW.status = OLD.status OR
+  (OLD.status = 'PREPARED' AND NEW.status IN (
+    'COMMITTED', 'FAILED', 'DENIED', 'CANCELLED', 'UNCERTAIN'
+  )) OR
+  (OLD.status = 'UNCERTAIN' AND NEW.status IN ('COMMITTED', 'FAILED', 'CANCELLED')) OR
+  (OLD.status = 'COMMITTED' AND NEW.status = 'COMPENSATED')
+)
+BEGIN
+  SELECT RAISE(ABORT, 'invalid effect receipt status transition');
+END;
+
+CREATE TRIGGER effect_receipts_status_metadata
+BEFORE UPDATE ON effect_receipts
+WHEN
+  (NEW.status = 'PREPARED' AND (
+    NEW.completed_at IS NOT NULL OR NEW.external_id IS NOT NULL OR
+    NEW.result_digest IS NOT NULL OR NEW.uncertainty_reason IS NOT NULL
+  )) OR
+  (NEW.status = 'COMMITTED' AND (NEW.completed_at IS NULL OR NEW.result_digest IS NULL)) OR
+  (NEW.status = 'UNCERTAIN' AND (
+    NEW.completed_at IS NULL OR NEW.uncertainty_reason IS NULL
+  )) OR
+  (NEW.status IN ('FAILED', 'DENIED', 'CANCELLED', 'COMPENSATED') AND NEW.completed_at IS NULL) OR
+  (NEW.reconciliation_json IS NOT NULL AND json_valid(NEW.reconciliation_json) <> 1)
+BEGIN
+  SELECT RAISE(ABORT, 'invalid effect receipt status metadata');
+END;
+
+CREATE TRIGGER effect_receipts_immutable_delete
+BEFORE DELETE ON effect_receipts
+BEGIN
+  SELECT RAISE(ABORT, 'effect receipts are append-only');
+END;
+
 ALTER TABLE events
   ADD COLUMN spec_version TEXT NOT NULL DEFAULT 'beaver.event/legacy-v0';
 ALTER TABLE events ADD COLUMN execution_id TEXT;
@@ -429,6 +856,22 @@ CREATE INDEX events_workflow_version_idx ON events(workflow_version_id, id);
 CREATE INDEX events_node_run_idx ON events(node_run_id, id);
 CREATE INDEX events_attempt_idx ON events(attempt_id, id);
 CREATE INDEX events_causation_idx ON events(causation_event_id);
+
+-- V1 events are the authoritative semantic ledger. DAO-only append discipline
+-- is not sufficient against raw SQL recovery or administrative writers.
+CREATE TRIGGER events_v1_immutable_update
+BEFORE UPDATE ON events
+WHEN OLD.spec_version = 'beaver.event/v1'
+BEGIN
+  SELECT RAISE(ABORT, 'beaver.event/v1 events are append-only');
+END;
+
+CREATE TRIGGER events_v1_immutable_delete
+BEFORE DELETE ON events
+WHEN OLD.spec_version = 'beaver.event/v1'
+BEGIN
+  SELECT RAISE(ABORT, 'beaver.event/v1 events are append-only');
+END;
 
 ALTER TABLE checkpoints ADD COLUMN runtime_schema_version TEXT;
 ALTER TABLE checkpoints ADD COLUMN lifecycle_state TEXT CHECK (
