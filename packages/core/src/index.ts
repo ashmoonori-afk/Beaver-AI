@@ -160,6 +160,9 @@ export * from './workflow/adapters/prd.js';
 export * from './runtime/errors.js';
 export * from './runtime/lease.js';
 
+// prompts/v1 — serializable Senpi-inspired registry and fail-closed resolver
+export * from './prompts/v1/registry.js';
+
 // prd/ (v0.2 — author + render + freeze + parse + dispatcher + reviewer)
 export * from './prd/render.js';
 export * from './prd/validate.js';
