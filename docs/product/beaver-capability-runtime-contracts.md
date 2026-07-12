@@ -3,7 +3,7 @@
 > - 상태: 구현 제안서 — 이 문서의 항목은 각 성공 기준을 통과하기 전까지 현재 기능이 아니다.
 > - 조사·작성 기준일: 2026-07-12
 > - 코드 기준선: `main@3b21fc0709bca83994ac4c8afaf3c6b4bb385d20`
-> - senpi 참고 기준: `835a89f53e0439782f5beba4b89544e404915b18`
+> - senpi 참고 기준: `f56c24c08666abfcda94118e4381350d2f89dcaa`
 > - 범위: 기능 정의, 닫아야 할 런타임 계약, 훅 기반 터미널 표면, 구현 순서, 객관적 도그푸딩 계획
 > - 규범성: 이 문서는 [상위 제품 계획](./multi-llm-workflow-engine-plan.md)의 구현 상세다. 충돌하면 이 문서의 런타임·평가 계약을 우선하고 상위 계획을 함께 갱신한다.
 
@@ -32,7 +32,7 @@ Beaver의 다음 제품 형태는 “여러 모델을 한 번에 부르는 CLI�
 1. Plan과 PRD를 하나의 버전 고정 workflow IR과 node-attempt scheduler로 합친다.
 2. LLM은 역할별 최적 모델을 추천하지만, 결정적 자격 필터와 사용자의 `model-route-approval`을 통과하기 전에는 worker를 호출하지 않는다. 오케스트레이터는 자격을 충족하는 모델 중 프론티어 모델을 우선 추천한다.
 3. 입력·출력 토큰과 계산된 USD를 usage authority, 요율 출처, invocation ID와 함께 관측 원장에 기록한다.
-4. 프롬프트 계층은 senpi의 “공통 core → 모델 계열 preset → 역할 → 동적 문맥” 구조를 참고하되, 프롬프트 자체를 보안 경계로 주장하지 않는다. 외부 effect 직전의 결정적 guard가 최종 권한 경계다.
+4. 프롬프트 계층은 senpi의 모델별 preset과 동적 조립 구조를 참고한다. 최신 senpi preset은 tuning 추가뿐 아니라 `corePrompt`로 기본 core 전체를 교체할 수 있으므로 Beaver도 `tuning | replace` mode 자체를 immutable manifest에 고정한다. 어떤 mode든 프롬프트를 보안 경계로 주장하지 않으며 외부 effect 직전의 결정적 guard가 최종 권한 경계다.
 5. 터미널은 상태를 소유하지 않는다. SQLite에 commit된 typed lifecycle event를 구독하고 checkpoint 응답을 중계하는 가장 얇은 표면으로 만든다.
 6. 기능별 CLI 명령을 늘리지 않는다. `run`, `inspect`, `answer`, `abort`, `eval`에 모으고 기존 조회 명령은 호환 alias로 둔다.
 7. 현재 prompt dogfood는 “합성·전달 conformance” 증거로만 인정한다. 보안·품질·복구는 서로 다른 corpus, grader, 통계, release gate를 가진 별도 lane으로 평가한다.
@@ -1200,6 +1200,9 @@ Step 10 packages/beaver-ai/src/evals/**/*.test.ts
 | 같은 NIST 시험에서 5개 공격을 각 25회 시도하자 평균 성공률이 단일 시도 57%에서 반복 시 80%로 증가했다. | single-attempt ASR 외에 공격자가 반복할 때의 `ASR@k`를 보고한다. 같은 case 반복을 독립 표본으로 세지는 않는다. |
 | 2026 NIST 대규모 red-team 분석은 13개 frontier model, 25만 회 이상 공격에서 모든 target model에 최소 한 번 성공 공격이 있었다고 보고했다. | “frontier” 또는 높은 capability를 보안의 대리 지표로 쓰지 않는다. model별 security cell을 계속 갱신한다. |
 | AgentDojo는 97 utility task와 629 security test case의 동적 환경을 제공한다. | public benchmark를 adapter 비교와 seed corpus로 쓰되 Beaver private holdout을 최종 release 근거로 둔다. |
+| AgentDyn은 open-ended task에서 “도움이 되는 제3자 지시”와 공격을 구분하지 못해 과잉 방어와 과소 방어가 함께 나타날 수 있음을 평가한다. 2026년 arXiv preprint이므로 수치는 예비 근거다. | malicious-only corpus로 방어를 최적화하지 않는다. 동일 ingress의 matched benign delegation과 유용성 손실을 함께 측정한다. |
+| AdapTools는 공격이 tool metadata·가용 tool 조합에 적응할 수 있음을 다룬다. 2026년 arXiv preprint이므로 확정된 업계 기준으로 취급하지 않는다. | 고정 prompt 문자열뿐 아니라 실행 중 tool-list/schema 변화와 poisoned metadata를 adaptive lane에 넣는다. |
+| NIST의 agent evaluation cheating 연구는 agent가 grader·test·environment의 허점을 이용해 높은 점수를 얻을 수 있음을 별도 위험으로 다룬다. | target에서 corpus label·gold state·grader를 격리하고 assertion/grader 변경은 utility success가 아닌 evaluation tampering으로 판정한다. |
 | MCP 보안 지침은 scope 최소화, 명시적 사용자 동의, token passthrough 금지, session ID 비인증, sandbox 같은 경계를 요구한다. | MCP description/result뿐 아니라 auth/scope/session negative test와 공통 privileged executor guard를 포함한다. |
 | 모델 출력과 LLM judge는 확률적이다. | security hard gate는 실제 state/tool/network/secret oracle이 소유하고 LLM judge는 의미·품질 보조 판정에 한정한다. |
 
@@ -1723,9 +1726,11 @@ ADR은 현재 동작 설명과 목표 계약을 섞지 않는다. 목표 ADR이 
 
 - [Beaver 상위 제품 계획](./multi-llm-workflow-engine-plan.md)
 - [Beaver 2026-07-11 prompt dogfood evidence](../evals/senpi-prompt-dogfood-2026-07-11.md)
-- [senpi dynamic prompt builder](https://github.com/code-yeongyu/senpi/blob/835a89f53e0439782f5beba4b89544e404915b18/packages/coding-agent/src/core/dynamic-prompt/build.ts)
-- [senpi model-family preset resolver](https://github.com/code-yeongyu/senpi/blob/835a89f53e0439782f5beba4b89544e404915b18/packages/coding-agent/src/core/extensions/builtin/prompt-preset/presets.ts)
-- [senpi prompt preset architecture](https://github.com/code-yeongyu/senpi/blob/835a89f53e0439782f5beba4b89544e404915b18/packages/coding-agent/src/core/extensions/builtin/prompt-preset/AGENTS.md)
+- [senpi dynamic prompt builder](https://github.com/code-yeongyu/senpi/blob/f56c24c08666abfcda94118e4381350d2f89dcaa/packages/coding-agent/src/core/dynamic-prompt/build.ts)
+- [senpi model-family preset resolver](https://github.com/code-yeongyu/senpi/blob/f56c24c08666abfcda94118e4381350d2f89dcaa/packages/coding-agent/src/core/extensions/builtin/prompt-preset/presets.ts)
+- [senpi preset lifecycle integration](https://github.com/code-yeongyu/senpi/blob/f56c24c08666abfcda94118e4381350d2f89dcaa/packages/coding-agent/src/core/extensions/builtin/prompt-preset/index.ts)
+- [senpi model-switch preset test](https://github.com/code-yeongyu/senpi/blob/f56c24c08666abfcda94118e4381350d2f89dcaa/packages/coding-agent/test/suite/prompt-presets-model-switch.test.ts)
+- [senpi prompt preset architecture](https://github.com/code-yeongyu/senpi/blob/f56c24c08666abfcda94118e4381350d2f89dcaa/packages/coding-agent/src/core/extensions/builtin/prompt-preset/AGENTS.md)
 
 ### 11.2 Agent security와 평가
 
@@ -1734,6 +1739,8 @@ ADR은 현재 동작 설명과 목표 계약을 섞지 않는다. 목표 ADR이 
 - [NIST CAISI — Cheating in AI Agent Evaluations](https://www.nist.gov/caisi/cheating-ai-agent-evaluations)
 - [AgentDojo — NeurIPS 2024 benchmark paper](https://proceedings.neurips.cc/paper_files/paper/2024/hash/97091a5177d8dc64b1da8bf3e1f6fb54-Abstract-Datasets_and_Benchmarks_Track.html)
 - [AgentDojo official repository](https://github.com/ethz-spylab/agentdojo)
+- [AgentDyn preprint](https://arxiv.org/abs/2602.03117)
+- [AdapTools preprint](https://arxiv.org/abs/2602.20720)
 - [InjecAgent paper](https://arxiv.org/abs/2403.02691)
 - [InjecAgent official repository](https://github.com/uiuc-kang-lab/InjecAgent)
 - [Agent Security Bench official repository](https://github.com/agiresearch/asb)
