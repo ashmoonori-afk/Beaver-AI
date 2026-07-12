@@ -15,6 +15,7 @@ export * from './events/schema.js';
 export * from './events/append.js';
 export * from './events/follow.js';
 export * from './events/legacy.js';
+export * from './events/projection.js';
 
 // plan/
 export * from './plan/schema.js';
