@@ -27,13 +27,19 @@ CREATE TABLE workflow_versions (
   source_body_utf8        TEXT NOT NULL,
   api_version             TEXT NOT NULL,
   compiler_version        TEXT NOT NULL,
+  adapter_id              TEXT NOT NULL,
+  adapter_version         TEXT NOT NULL,
+  normalized_draft_hash   TEXT NOT NULL,
   policy_snapshot_hash    TEXT NOT NULL,
   ir_version              TEXT NOT NULL,
   ir_hash                 TEXT NOT NULL,
   ir_json                 TEXT NOT NULL,
   created_at              TEXT NOT NULL,
   UNIQUE(workflow_definition_id, version),
-  UNIQUE(workflow_definition_id, source_hash, compiler_version, policy_snapshot_hash)
+  UNIQUE(
+    workflow_definition_id, source_hash, compiler_version,
+    adapter_id, adapter_version, policy_snapshot_hash
+  )
 );
 
 CREATE INDEX workflow_versions_definition_idx
@@ -85,6 +91,29 @@ CREATE INDEX runs_execution_idx ON runs(execution_id);
 CREATE INDEX runs_workflow_version_idx ON runs(workflow_version_id);
 CREATE INDEX runs_parent_idx ON runs(parent_run_id);
 CREATE INDEX runs_lease_idx ON runs(status, lease_expires_at, lease_epoch);
+
+CREATE TRIGGER runs_v1_identity_insert
+BEFORE INSERT ON runs
+WHEN NEW.runtime_schema_version = 'beaver.runtime/v1' AND (
+  NEW.execution_id IS NULL OR NEW.workflow_version_id IS NULL OR NEW.ir_hash IS NULL
+)
+BEGIN
+  SELECT RAISE(ABORT, 'beaver.runtime/v1 run requires workflow identity');
+END;
+
+CREATE TRIGGER runs_v1_identity_immutable
+BEFORE UPDATE ON runs
+WHEN OLD.runtime_schema_version = 'beaver.runtime/v1' AND (
+  NEW.runtime_schema_version IS NOT OLD.runtime_schema_version OR
+  NEW.execution_id IS NOT OLD.execution_id OR
+  NEW.workflow_version_id IS NOT OLD.workflow_version_id OR
+  NEW.ir_hash IS NOT OLD.ir_hash OR
+  NEW.parent_run_id IS NOT OLD.parent_run_id OR
+  NEW.fork_node_key IS NOT OLD.fork_node_key
+)
+BEGIN
+  SELECT RAISE(ABORT, 'beaver.runtime/v1 run identity is immutable');
+END;
 
 CREATE TABLE node_runs (
   id                   TEXT PRIMARY KEY,

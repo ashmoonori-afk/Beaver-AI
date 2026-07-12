@@ -146,6 +146,16 @@ export * from './workspace/dao/cost_ticks.js';
 export * from './workspace/dao/workflow-definitions.js';
 export * from './workspace/dao/workflow-versions.js';
 
+// workflow/ — pure v1 compiler, immutable persistence, and legacy source adapters
+export * from './workflow/schema.js';
+export * from './workflow/canonical-json.js';
+export * from './workflow/errors.js';
+export * from './workflow/compiler.js';
+export * from './workflow/persist.js';
+export * from './workflow/adapters/common.js';
+export * from './workflow/adapters/plan.js';
+export * from './workflow/adapters/prd.js';
+
 // prd/ (v0.2 — author + render + freeze + parse + dispatcher + reviewer)
 export * from './prd/render.js';
 export * from './prd/validate.js';

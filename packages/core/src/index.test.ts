@@ -98,4 +98,11 @@ describe('@beaver-ai/core barrel', () => {
     expect(typeof core.claudeCodeParse.parseLine).toBe('function');
     expect(typeof core.codexParse.parseLine).toBe('function');
   });
+
+  it('exposes the pure workflow compiler and Plan/PRD adapters', () => {
+    expect(typeof core.compileWorkflowV1).toBe('function');
+    expect(typeof core.compilePlanWorkflowV1).toBe('function');
+    expect(typeof core.compilePrdWorkflowV1).toBe('function');
+    expect(typeof core.persistCompiledWorkflowRun).toBe('function');
+  });
 });

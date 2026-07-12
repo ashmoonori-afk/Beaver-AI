@@ -37,6 +37,14 @@ export interface InsertRunInput {
   started_at: string;
 }
 
+export interface InsertRuntimeRunInput extends InsertRunInput {
+  execution_id: string;
+  workflow_version_id: string;
+  ir_hash: string;
+  parent_run_id?: string | null;
+  fork_node_key?: string | null;
+}
+
 export function insertRun(db: Db, input: InsertRunInput): RunRow {
   db.prepare(
     `INSERT INTO runs (id, project_id, goal, status, started_at)
@@ -44,6 +52,38 @@ export function insertRun(db: Db, input: InsertRunInput): RunRow {
   ).run(input.id, input.project_id, input.goal, input.status, input.started_at);
   const row = getRun(db, input.id);
   if (!row) throw new Error(`insertRun: row missing after insert (id=${input.id})`);
+  return row;
+}
+
+export function insertRuntimeRun(db: Db, input: InsertRuntimeRunInput): RunRow {
+  db.prepare(
+    `INSERT INTO runs (
+       id, project_id, goal, status, started_at, execution_id,
+       workflow_version_id, ir_hash, runtime_schema_version,
+       parent_run_id, fork_node_key
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'beaver.runtime/v1', ?, ?)`,
+  ).run(
+    input.id,
+    input.project_id,
+    input.goal,
+    input.status,
+    input.started_at,
+    input.execution_id,
+    input.workflow_version_id,
+    input.ir_hash,
+    input.parent_run_id ?? null,
+    input.fork_node_key ?? null,
+  );
+  const row = getRun(db, input.id);
+  if (!row) throw new Error(`insertRuntimeRun: row missing after insert (id=${input.id})`);
+  if (
+    row.runtime_schema_version !== 'beaver.runtime/v1' ||
+    row.execution_id !== input.execution_id ||
+    row.workflow_version_id !== input.workflow_version_id ||
+    row.ir_hash !== input.ir_hash
+  ) {
+    throw new Error(`insertRuntimeRun: runtime identity mismatch after insert (id=${input.id})`);
+  }
   return row;
 }
 

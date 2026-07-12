@@ -13,6 +13,9 @@ export const WorkflowVersionRowSchema = z.object({
   source_body_utf8: z.string(),
   api_version: z.string(),
   compiler_version: z.string(),
+  adapter_id: z.string(),
+  adapter_version: z.string(),
+  normalized_draft_hash: z.string(),
   policy_snapshot_hash: z.string(),
   ir_version: z.string(),
   ir_hash: z.string(),
@@ -32,6 +35,9 @@ export interface InsertWorkflowVersionInput {
   source_body_utf8: string;
   api_version: string;
   compiler_version: string;
+  adapter_id: string;
+  adapter_version: string;
+  normalized_draft_hash: string;
   policy_snapshot_hash: string;
   ir_version: string;
   ir_hash: string;
@@ -47,8 +53,9 @@ export function insertOrGetWorkflowVersion(
     `INSERT OR IGNORE INTO workflow_versions (
        id, workflow_definition_id, version, source_kind, source_format,
        source_artifact_id, source_hash, source_body_utf8, api_version,
-       compiler_version, policy_snapshot_hash, ir_version, ir_hash, ir_json, created_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       compiler_version, adapter_id, adapter_version, normalized_draft_hash,
+       policy_snapshot_hash, ir_version, ir_hash, ir_json, created_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     input.id,
     input.workflow_definition_id,
@@ -60,6 +67,9 @@ export function insertOrGetWorkflowVersion(
     input.source_body_utf8,
     input.api_version,
     input.compiler_version,
+    input.adapter_id,
+    input.adapter_version,
+    input.normalized_draft_hash,
     input.policy_snapshot_hash,
     input.ir_version,
     input.ir_hash,
@@ -76,12 +86,15 @@ export function insertOrGetWorkflowVersion(
     .prepare(
       `SELECT * FROM workflow_versions
        WHERE workflow_definition_id = ? AND source_hash = ?
-         AND compiler_version = ? AND policy_snapshot_hash = ?`,
+         AND compiler_version = ? AND adapter_id = ? AND adapter_version = ?
+         AND policy_snapshot_hash = ?`,
     )
     .get(
       input.workflow_definition_id,
       input.source_hash,
       input.compiler_version,
+      input.adapter_id,
+      input.adapter_version,
       input.policy_snapshot_hash,
     );
   if (!byContent) {
@@ -123,6 +136,9 @@ function assertSameWorkflowVersion(
     source_body_utf8: input.source_body_utf8,
     api_version: input.api_version,
     compiler_version: input.compiler_version,
+    adapter_id: input.adapter_id,
+    adapter_version: input.adapter_version,
+    normalized_draft_hash: input.normalized_draft_hash,
     policy_snapshot_hash: input.policy_snapshot_hash,
     ir_version: input.ir_version,
     ir_hash: input.ir_hash,

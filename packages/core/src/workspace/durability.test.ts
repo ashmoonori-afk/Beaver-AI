@@ -90,11 +90,13 @@ describe('durability', () => {
       INSERT INTO workflow_versions
         (id, workflow_definition_id, version, source_kind, source_format,
          source_hash, source_body_utf8, api_version, compiler_version,
+         adapter_id, adapter_version, normalized_draft_hash,
          policy_snapshot_hash, ir_version, ir_hash, ir_json, created_at)
         VALUES
         ('wfv1', 'wf1', 1, 'workflow', 'json', 'sha256:source',
          '{"apiVersion":"beaver.ai/v1"}', 'beaver.ai/v1',
-         'beaver.workflow-compiler/1', 'sha256:policy', 'beaver.ir/v1',
+         'beaver.workflow-compiler/1', 'beaver.workflow-source', 'beaver.ai/v1',
+         'sha256:draft', 'sha256:policy', 'beaver.ir/v1',
          'sha256:ir', '{"irVersion":"beaver.ir/v1"}', '2026-07-12T00:00:00Z');
       INSERT INTO runs
         (id, project_id, goal, status, started_at, execution_id,

@@ -6,6 +6,7 @@ import { runMigrations } from '../migrate.js';
 import {
   getRun,
   insertRun,
+  insertRuntimeRun,
   listRunsByProject,
   updateRunStatus,
   type InsertRunInput,
@@ -64,6 +65,39 @@ describe('runs DAO', () => {
 
   it('rejects insert with unknown project_id (FK)', () => {
     expect(() => insertRun(db, { ...baseInput, project_id: 'ghost' })).toThrow();
+  });
+
+  it('creates a fully pinned v1 run and keeps its runtime identity immutable', () => {
+    db.exec(`
+      INSERT INTO workflow_definitions (id, project_id, name, created_at)
+        VALUES ('wf1', 'p1', 'workflow', '2026-04-27');
+      INSERT INTO workflow_versions
+        (id, workflow_definition_id, version, source_kind, source_format,
+         source_hash, source_body_utf8, api_version, compiler_version,
+         adapter_id, adapter_version, normalized_draft_hash,
+         policy_snapshot_hash, ir_version, ir_hash, ir_json, created_at)
+        VALUES
+        ('wfv1', 'wf1', 1, 'workflow', 'json', 'sha256:source', '{}',
+         'beaver.ai/v1', 'beaver.workflow-compiler/1',
+         'beaver.workflow-source', 'beaver.ai/v1', 'sha256:draft', 'sha256:policy',
+         'beaver.ir/v1', 'sha256:ir', '{}', '2026-04-27');
+    `);
+    const row = insertRuntimeRun(db, {
+      ...baseInput,
+      status: 'PENDING',
+      execution_id: 'execution-1',
+      workflow_version_id: 'wfv1',
+      ir_hash: 'sha256:ir',
+    });
+    expect(row).toMatchObject({
+      execution_id: 'execution-1',
+      workflow_version_id: 'wfv1',
+      ir_hash: 'sha256:ir',
+      runtime_schema_version: 'beaver.runtime/v1',
+    });
+    expect(() =>
+      db.prepare("UPDATE runs SET execution_id = 'other' WHERE id = 'r1'").run(),
+    ).toThrow(/identity is immutable/);
   });
 
   it('listRunsByProject returns only that project rows ordered by started_at', () => {
