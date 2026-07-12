@@ -26,6 +26,7 @@ export * from './models/schema.js';
 export * from './models/family.js';
 export * from './models/registry.js';
 export * from './models/defaults.js';
+export * from './models/certification.js';
 
 // routing/ (explicit > task > role > default)
 export * from './routing/router.js';

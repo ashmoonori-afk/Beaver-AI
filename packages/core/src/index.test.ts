@@ -135,4 +135,11 @@ describe('@beaver-ai/core barrel', () => {
     expect(typeof core.createDefaultPromptRegistryV1).toBe('function');
     expect(core.PROMPT_RESOLVER_VERSION).toBe('beaver.prompt-resolver/v1');
   });
+
+  it('exposes evidence-bound model eligibility and approval', () => {
+    expect(typeof core.createModelCatalogSnapshot).toBe('function');
+    expect(typeof core.evaluateModelEligibility).toBe('function');
+    expect(typeof core.validateModelAdvisorRecommendation).toBe('function');
+    expect(typeof core.approveModelRoute).toBe('function');
+  });
 });
