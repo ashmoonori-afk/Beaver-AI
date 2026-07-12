@@ -64,6 +64,7 @@ describe('durability', () => {
       '005_cost_ticks',
       '006_cost_task_attribution',
       '007_remove_budget_columns',
+      '008_workflow_runtime',
     ]);
     expect(second.applied).toEqual([]);
     expect(second.skipped).toEqual([
@@ -74,7 +75,64 @@ describe('durability', () => {
       '005_cost_ticks',
       '006_cost_task_attribution',
       '007_remove_budget_columns',
+      '008_workflow_runtime',
     ]);
+  });
+
+  it('preserves pinned workflow source and IR hashes across reopen', () => {
+    const a = openDb({ path: dbPath });
+    runMigrations(a);
+    a.exec(`
+      INSERT INTO projects (id, name, root_path, created_at)
+        VALUES ('p1', 'p', '/', '2026-07-12T00:00:00Z');
+      INSERT INTO workflow_definitions (id, project_id, name, created_at)
+        VALUES ('wf1', 'p1', 'workflow', '2026-07-12T00:00:00Z');
+      INSERT INTO workflow_versions
+        (id, workflow_definition_id, version, source_kind, source_format,
+         source_hash, source_body_utf8, api_version, compiler_version,
+         policy_snapshot_hash, ir_version, ir_hash, ir_json, created_at)
+        VALUES
+        ('wfv1', 'wf1', 1, 'workflow', 'json', 'sha256:source',
+         '{"apiVersion":"beaver.ai/v1"}', 'beaver.ai/v1',
+         'beaver.workflow-compiler/1', 'sha256:policy', 'beaver.ir/v1',
+         'sha256:ir', '{"irVersion":"beaver.ir/v1"}', '2026-07-12T00:00:00Z');
+      INSERT INTO runs
+        (id, project_id, goal, status, started_at, execution_id,
+         workflow_version_id, ir_hash, runtime_schema_version)
+        VALUES
+        ('r1', 'p1', 'g', 'PENDING', '2026-07-12T00:00:00Z', 'exec1',
+         'wfv1', 'sha256:ir', 'beaver.runtime/v1');
+    `);
+    closeDb(a);
+
+    const b = openDb({ path: dbPath });
+    expect(
+      b
+        .prepare(
+          `SELECT source_hash, source_body_utf8, policy_snapshot_hash, ir_hash, ir_json
+           FROM workflow_versions WHERE id = 'wfv1'`,
+        )
+        .get(),
+    ).toEqual({
+      source_hash: 'sha256:source',
+      source_body_utf8: '{"apiVersion":"beaver.ai/v1"}',
+      policy_snapshot_hash: 'sha256:policy',
+      ir_hash: 'sha256:ir',
+      ir_json: '{"irVersion":"beaver.ir/v1"}',
+    });
+    expect(
+      b
+        .prepare(
+          'SELECT execution_id, workflow_version_id, ir_hash, runtime_schema_version FROM runs WHERE id = ?',
+        )
+        .get('r1'),
+    ).toEqual({
+      execution_id: 'exec1',
+      workflow_version_id: 'wfv1',
+      ir_hash: 'sha256:ir',
+      runtime_schema_version: 'beaver.runtime/v1',
+    });
+    closeDb(b);
   });
 });
 

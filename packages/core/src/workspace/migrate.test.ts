@@ -10,19 +10,30 @@ import { runMigrations } from './migrate.js';
 
 const EXPECTED_TABLES = [
   'agents',
+  'approval_grants',
   'artifacts',
+  'attempt_workspaces',
+  'capability_leases',
   'checkpoints',
   'cost_ticks',
   'costs',
+  'effect_receipts',
   'events',
+  'guard_decisions',
+  'invocation_snapshots',
   'log_lines',
+  'node_attempts',
+  'node_runs',
   'plans',
   'prd_runs',
   'prd_tasks',
   'projects',
+  'provider_invocations',
   'rate_table',
   'runs',
   'tasks',
+  'workflow_definitions',
+  'workflow_versions',
 ];
 
 const EXPECTED_MIGRATIONS = [
@@ -33,7 +44,10 @@ const EXPECTED_MIGRATIONS = [
   '005_cost_ticks',
   '006_cost_task_attribution',
   '007_remove_budget_columns',
+  '008_workflow_runtime',
 ];
+
+const LEGACY_MIGRATIONS = EXPECTED_MIGRATIONS.slice(0, -1);
 
 const MIGRATIONS_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'migrations');
 
@@ -46,6 +60,11 @@ function listUserTables(db: Db): string[] {
   return rows.map((r) => r.name);
 }
 
+function columnNames(db: Db, table: string): string[] {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  return columns.map((column) => column.name);
+}
+
 describe('runMigrations', () => {
   it('applies all migrations on an empty :memory: db', () => {
     const db = openDb({ path: ':memory:' });
@@ -56,6 +75,83 @@ describe('runMigrations', () => {
     const tables = listUserTables(db);
     for (const name of EXPECTED_TABLES) expect(tables).toContain(name);
     expect(tables).toContain('_migrations');
+    closeDb(db);
+  });
+
+  it('creates the v1 runtime columns and constrained runtime tables', () => {
+    const db = openDb({ path: ':memory:' });
+    runMigrations(db);
+
+    expect(columnNames(db, 'runs')).toEqual(
+      expect.arrayContaining([
+        'execution_id',
+        'workflow_version_id',
+        'ir_hash',
+        'runtime_schema_version',
+        'parent_run_id',
+        'fork_node_key',
+        'lease_owner',
+        'lease_epoch',
+        'lease_expires_at',
+        'cancellation_requested_at',
+        'cancellation_requested_by',
+        'cancellation_reason',
+      ]),
+    );
+    expect(columnNames(db, 'events')).toEqual(
+      expect.arrayContaining([
+        'spec_version',
+        'execution_id',
+        'workflow_version_id',
+        'ir_hash',
+        'node_run_id',
+        'attempt_id',
+        'causation_event_id',
+      ]),
+    );
+    expect(columnNames(db, 'checkpoints')).toEqual(
+      expect.arrayContaining([
+        'runtime_schema_version',
+        'lifecycle_state',
+        'owner_kind',
+        'owner_id',
+        'node_run_id',
+        'effect_id',
+        'generation',
+        'payload_digest',
+        'prompt_hash',
+        'actor_json',
+        'opened_at',
+        'deadline_at',
+        'decided_at',
+        'decision_json',
+        'approval_grant_id',
+      ]),
+    );
+
+    expect(() =>
+      db.exec(`
+        INSERT INTO projects (id, name, root_path, created_at)
+          VALUES ('p1', 'p', '/', '2026-07-12');
+        INSERT INTO runs (id, project_id, goal, status, started_at)
+          VALUES ('r1', 'p1', 'g', 'RUNNING', '2026-07-12');
+        INSERT INTO workflow_definitions (id, project_id, name, created_at)
+          VALUES ('wf1', 'p1', 'workflow', '2026-07-12');
+        INSERT INTO workflow_versions
+          (id, workflow_definition_id, version, source_kind, source_format,
+           source_hash, source_body_utf8, api_version, compiler_version,
+           policy_snapshot_hash, ir_version, ir_hash, ir_json, created_at)
+          VALUES
+          ('wfv1', 'wf1', 1, 'workflow', 'json', 'sha256:source', '{}',
+           'beaver.ai/v1', 'beaver.workflow-compiler/1', 'sha256:policy',
+           'beaver.ir/v1', 'sha256:ir', '{}', '2026-07-12');
+        INSERT INTO node_runs
+          (id, run_id, workflow_version_id, node_key, node_index, kind,
+           node_spec_hash, status, created_at)
+          VALUES ('nr1', 'r1', 'wfv1', 'node', 0, 'agent', 'sha256:node',
+                  'NOT_A_STATE', '2026-07-12');
+      `),
+    ).toThrow();
     closeDb(db);
   });
 
@@ -94,7 +190,7 @@ describe('runMigrations', () => {
     const legacyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'beaver-migrations-006-'));
     const db = openDb({ path: ':memory:' });
     try {
-      for (const name of EXPECTED_MIGRATIONS.slice(0, -1)) {
+      for (const name of LEGACY_MIGRATIONS.slice(0, -1)) {
         fs.copyFileSync(
           path.join(MIGRATIONS_DIR, `${name}.sql`),
           path.join(legacyDir, `${name}.sql`),
@@ -119,8 +215,8 @@ describe('runMigrations', () => {
       `);
 
       const upgraded = runMigrations(db, MIGRATIONS_DIR);
-      expect(upgraded.applied).toEqual(['007_remove_budget_columns']);
-      expect(upgraded.skipped).toEqual(EXPECTED_MIGRATIONS.slice(0, -1));
+      expect(upgraded.applied).toEqual(['007_remove_budget_columns', '008_workflow_runtime']);
+      expect(upgraded.skipped).toEqual(LEGACY_MIGRATIONS.slice(0, -1));
 
       expect(db.prepare("SELECT spent_usd FROM runs WHERE id = 'r1'").get()).toEqual({
         spent_usd: 1.25,
@@ -143,6 +239,230 @@ describe('runMigrations', () => {
     } finally {
       closeDb(db);
       fs.rmSync(legacyDir, { recursive: true, force: true });
+    }
+  });
+
+  it('upgrades a persisted v7 shape and backfills legacy runtime identities', () => {
+    const legacyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'beaver-migrations-007-'));
+    const databaseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'beaver-v7-database-'));
+    const databasePath = path.join(databaseDir, 'beaver.db');
+    let db: Db | null = openDb({ path: databasePath });
+    try {
+      for (const name of LEGACY_MIGRATIONS) {
+        fs.copyFileSync(
+          path.join(MIGRATIONS_DIR, `${name}.sql`),
+          path.join(legacyDir, `${name}.sql`),
+        );
+      }
+      runMigrations(db, legacyDir);
+      db.exec(`
+        INSERT INTO projects (id, name, root_path, created_at)
+          VALUES ('p1', 'legacy', '/legacy', '2026-07-11T00:00:00Z');
+        INSERT INTO runs (id, project_id, goal, status, started_at, spent_usd)
+          VALUES ('r1', 'p1', 'legacy goal', 'RUNNING', '2026-07-11T00:00:00Z', 1.25);
+        INSERT INTO plans (id, run_id, version, content_path)
+          VALUES ('plan1', 'r1', 1, '/legacy/plan-v1.json');
+        INSERT INTO tasks (id, run_id, role, status, spent_usd)
+          VALUES ('t1', 'r1', 'coder', 'RUNNING', 0.75);
+        INSERT INTO agents
+          (id, task_id, provider, worktree_path, branch, status, spent_usd)
+          VALUES ('a1', 't1', 'codex', '/legacy/wt', 'beaver/r1/t1', 'RUNNING', 0.5);
+        INSERT INTO costs
+          (run_id, task_id, agent_id, provider, tokens_in, tokens_out, usd, model, ts)
+          VALUES ('r1', 't1', 'a1', 'codex', 10, 5, 0.5, 'codex', '2026-07-11');
+        INSERT INTO prd_runs (id, run_id, frozen_at, prd_path, prompt_path)
+          VALUES ('prd1', 'r1', '2026-07-11', '/legacy/prd.md', '/legacy/PROMPT.md');
+        INSERT INTO prd_tasks (id, run_id, prd_run_id, idx, text, status)
+          VALUES ('pt1', 'r1', 'prd1', 0, 'legacy item', 'pending');
+        INSERT INTO events (run_id, ts, source, type, payload_json)
+          VALUES ('r1', '2026-07-11', 'legacy', 'state.transition', '{}');
+        INSERT INTO checkpoints (id, run_id, kind, status, prompt, response)
+          VALUES
+          ('cp-open', 'r1', 'plan-approval', 'pending', 'approve?', NULL),
+          ('cp-decided', 'r1', 'final-review', 'answered', 'done?', 'approve');
+      `);
+
+      closeDb(db);
+      db = null;
+      db = openDb({ path: databasePath });
+
+      const upgraded = runMigrations(db, MIGRATIONS_DIR);
+      expect(upgraded.applied).toEqual(['008_workflow_runtime']);
+      expect(upgraded.skipped).toEqual(LEGACY_MIGRATIONS);
+
+      expect(
+        db
+          .prepare(
+            `SELECT execution_id, workflow_version_id, ir_hash, runtime_schema_version,
+                    lease_epoch, cancellation_requested_at
+             FROM runs WHERE id = 'r1'`,
+          )
+          .get(),
+      ).toEqual({
+        execution_id: 'r1',
+        workflow_version_id: null,
+        ir_hash: null,
+        runtime_schema_version: 'legacy/v7',
+        lease_epoch: 0,
+        cancellation_requested_at: null,
+      });
+      expect(
+        db
+          .prepare(
+            `SELECT spec_version, execution_id, workflow_version_id, ir_hash,
+                    node_run_id, attempt_id, causation_event_id
+             FROM events WHERE run_id = 'r1'`,
+          )
+          .get(),
+      ).toEqual({
+        spec_version: 'beaver.event/legacy-v0',
+        execution_id: 'r1',
+        workflow_version_id: null,
+        ir_hash: null,
+        node_run_id: null,
+        attempt_id: null,
+        causation_event_id: null,
+      });
+
+      const checkpoints = db
+        .prepare(
+          `SELECT id, status, response, runtime_schema_version, lifecycle_state,
+                  owner_kind, owner_id, generation, payload_digest, prompt_hash
+           FROM checkpoints ORDER BY id`,
+        )
+        .all() as Array<Record<string, unknown>>;
+      expect(checkpoints).toEqual([
+        expect.objectContaining({
+          id: 'cp-decided',
+          status: 'answered',
+          response: 'approve',
+          runtime_schema_version: 'legacy/v7',
+          lifecycle_state: 'DECIDED',
+          owner_kind: 'run',
+          owner_id: 'r1',
+          payload_digest: 'legacy:cp-decided',
+          prompt_hash: 'legacy:cp-decided',
+        }),
+        expect.objectContaining({
+          id: 'cp-open',
+          status: 'pending',
+          response: null,
+          runtime_schema_version: 'legacy/v7',
+          lifecycle_state: 'OPEN',
+          owner_kind: 'run',
+          owner_id: 'r1',
+          payload_digest: 'legacy:cp-open',
+          prompt_hash: 'legacy:cp-open',
+        }),
+      ]);
+      expect(new Set(checkpoints.map((checkpoint) => checkpoint['generation'])).size).toBe(2);
+
+      expect(db.prepare('SELECT spent_usd FROM runs WHERE id = ?').get('r1')).toEqual({
+        spent_usd: 1.25,
+      });
+      expect(db.prepare('SELECT task_id, agent_id, usd FROM costs').get()).toEqual({
+        task_id: 't1',
+        agent_id: 'a1',
+        usd: 0.5,
+      });
+      expect(db.prepare('SELECT text, status FROM prd_tasks WHERE id = ?').get('pt1')).toEqual({
+        text: 'legacy item',
+        status: 'pending',
+      });
+
+      db.exec(`
+        INSERT INTO runs (id, project_id, goal, status, started_at)
+          VALUES ('r2', 'p1', 'legacy caller after v8', 'RUNNING', '2026-07-12');
+      `);
+      expect(
+        db.prepare('SELECT execution_id, runtime_schema_version FROM runs WHERE id = ?').get('r2'),
+      ).toEqual({ execution_id: 'r2', runtime_schema_version: 'legacy/v7' });
+
+      const second = runMigrations(db, MIGRATIONS_DIR);
+      expect(second.applied).toEqual([]);
+      expect(second.skipped).toEqual(EXPECTED_MIGRATIONS);
+    } finally {
+      if (db !== null) closeDb(db);
+      fs.rmSync(legacyDir, { recursive: true, force: true });
+      fs.rmSync(databaseDir, { recursive: true, force: true });
+    }
+  });
+
+  it('rolls back runner-owned SQL when the process faults before its marker', () => {
+    const db = openDb({ path: ':memory:' });
+    try {
+      expect(() =>
+        runMigrations(db, MIGRATIONS_DIR, {
+          afterRunnerSqlBeforeMarker: (name) => {
+            if (name === '008_workflow_runtime') throw new Error('injected migration fault');
+          },
+        }),
+      ).toThrow(/injected migration fault/);
+
+      expect(listUserTables(db)).not.toContain('workflow_definitions');
+      expect(columnNames(db, 'runs')).not.toContain('execution_id');
+      expect(
+        db.prepare("SELECT name FROM _migrations WHERE name = '008_workflow_runtime'").get(),
+      ).toBeUndefined();
+      expect(
+        db
+          .prepare('SELECT name FROM _migrations ORDER BY name')
+          .all()
+          .map((row) => (row as { name: string }).name),
+      ).toEqual(LEGACY_MIGRATIONS);
+
+      const retried = runMigrations(db, MIGRATIONS_DIR);
+      expect(retried.applied).toEqual(['008_workflow_runtime']);
+      expect(retried.skipped).toEqual(LEGACY_MIGRATIONS);
+      expect(listUserTables(db)).toContain('workflow_definitions');
+    } finally {
+      closeDb(db);
+    }
+  });
+
+  it('requires transaction ownership metadata from migration 008 onward', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'beaver-migration-header-'));
+    const db = openDb({ path: ':memory:' });
+    try {
+      fs.writeFileSync(path.join(dir, '008_missing_header.sql'), 'CREATE TABLE leaked (id TEXT);');
+      expect(() => runMigrations(db, dir)).toThrow(/must declare.*migration-transaction/);
+      expect(listUserTables(db)).not.toContain('leaked');
+    } finally {
+      closeDb(db);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps compiled workflow versions immutable', () => {
+    const db = openDb({ path: ':memory:' });
+    try {
+      runMigrations(db);
+      db.exec(`
+        INSERT INTO projects (id, name, root_path, created_at)
+          VALUES ('p1', 'p', '/', '2026-07-12');
+        INSERT INTO workflow_definitions (id, project_id, name, created_at)
+          VALUES ('wf1', 'p1', 'workflow', '2026-07-12');
+        INSERT INTO workflow_versions
+          (id, workflow_definition_id, version, source_kind, source_format,
+           source_hash, source_body_utf8, api_version, compiler_version,
+           policy_snapshot_hash, ir_version, ir_hash, ir_json, created_at)
+          VALUES
+          ('wfv1', 'wf1', 1, 'workflow', 'json', 'sha256:source', '{}',
+           'beaver.ai/v1', 'beaver.workflow-compiler/1', 'sha256:policy',
+           'beaver.ir/v1', 'sha256:ir', '{}', '2026-07-12');
+      `);
+
+      expect(() =>
+        db.prepare('UPDATE workflow_versions SET ir_json = ? WHERE id = ?').run('{"x":1}', 'wfv1'),
+      ).toThrow(/immutable/);
+      expect(() => db.prepare('DELETE FROM workflow_versions WHERE id = ?').run('wfv1')).toThrow(
+        /immutable/,
+      );
+      expect(db.prepare('SELECT ir_json FROM workflow_versions WHERE id = ?').get('wfv1')).toEqual({
+        ir_json: '{}',
+      });
+    } finally {
+      closeDb(db);
     }
   });
 });

@@ -1,0 +1,397 @@
+-- beaver:migration-transaction: runner
+-- Beaver runtime ledger v1.
+--
+-- This is the first runner-owned migration. The migration runner commits this
+-- SQL and its _migrations marker in one transaction. Migrations 001-007 remain
+-- immutable and retain their historical transaction behaviour.
+
+CREATE TABLE workflow_definitions (
+  id          TEXT PRIMARY KEY,
+  project_id  TEXT NOT NULL REFERENCES projects(id),
+  name        TEXT NOT NULL,
+  created_at  TEXT NOT NULL,
+  UNIQUE(project_id, name)
+);
+
+CREATE INDEX workflow_definitions_project_idx
+  ON workflow_definitions(project_id);
+
+CREATE TABLE workflow_versions (
+  id                      TEXT PRIMARY KEY,
+  workflow_definition_id  TEXT NOT NULL REFERENCES workflow_definitions(id),
+  version                 INTEGER NOT NULL CHECK (version >= 1),
+  source_kind             TEXT NOT NULL CHECK (source_kind IN ('workflow', 'plan', 'prd')),
+  source_format           TEXT NOT NULL,
+  source_artifact_id      TEXT,
+  source_hash             TEXT NOT NULL,
+  source_body_utf8        TEXT NOT NULL,
+  api_version             TEXT NOT NULL,
+  compiler_version        TEXT NOT NULL,
+  policy_snapshot_hash    TEXT NOT NULL,
+  ir_version              TEXT NOT NULL,
+  ir_hash                 TEXT NOT NULL,
+  ir_json                 TEXT NOT NULL,
+  created_at              TEXT NOT NULL,
+  UNIQUE(workflow_definition_id, version),
+  UNIQUE(workflow_definition_id, source_hash, compiler_version, policy_snapshot_hash)
+);
+
+CREATE INDEX workflow_versions_definition_idx
+  ON workflow_versions(workflow_definition_id, version);
+CREATE UNIQUE INDEX workflow_versions_definition_ir_idx
+  ON workflow_versions(workflow_definition_id, ir_hash, compiler_version, policy_snapshot_hash);
+
+CREATE TRIGGER workflow_versions_immutable_update
+BEFORE UPDATE ON workflow_versions
+BEGIN
+  SELECT RAISE(ABORT, 'workflow_versions are immutable');
+END;
+
+CREATE TRIGGER workflow_versions_immutable_delete
+BEFORE DELETE ON workflow_versions
+BEGIN
+  SELECT RAISE(ABORT, 'workflow_versions are immutable');
+END;
+
+ALTER TABLE runs ADD COLUMN execution_id TEXT;
+ALTER TABLE runs ADD COLUMN workflow_version_id TEXT REFERENCES workflow_versions(id);
+ALTER TABLE runs ADD COLUMN ir_hash TEXT;
+ALTER TABLE runs ADD COLUMN runtime_schema_version TEXT NOT NULL DEFAULT 'legacy/v7';
+ALTER TABLE runs ADD COLUMN parent_run_id TEXT REFERENCES runs(id);
+ALTER TABLE runs ADD COLUMN fork_node_key TEXT;
+ALTER TABLE runs ADD COLUMN lease_owner TEXT;
+ALTER TABLE runs ADD COLUMN lease_epoch INTEGER NOT NULL DEFAULT 0 CHECK (lease_epoch >= 0);
+ALTER TABLE runs ADD COLUMN lease_expires_at TEXT;
+ALTER TABLE runs ADD COLUMN cancellation_requested_at TEXT;
+ALTER TABLE runs ADD COLUMN cancellation_requested_by TEXT;
+ALTER TABLE runs ADD COLUMN cancellation_reason TEXT;
+
+UPDATE runs
+SET execution_id = id,
+    runtime_schema_version = 'legacy/v7'
+WHERE execution_id IS NULL;
+
+-- Legacy insertRun() callers do not know about execution_id yet. Preserve
+-- their correlation identity while the v1 DAO is introduced; the v1 DAO will
+-- always provide an explicit execution_id and workflow pin.
+CREATE TRIGGER runs_fill_legacy_execution_id
+AFTER INSERT ON runs
+WHEN NEW.execution_id IS NULL
+BEGIN
+  UPDATE runs SET execution_id = NEW.id WHERE id = NEW.id;
+END;
+
+CREATE INDEX runs_execution_idx ON runs(execution_id);
+CREATE INDEX runs_workflow_version_idx ON runs(workflow_version_id);
+CREATE INDEX runs_parent_idx ON runs(parent_run_id);
+CREATE INDEX runs_lease_idx ON runs(status, lease_expires_at, lease_epoch);
+
+CREATE TABLE node_runs (
+  id                   TEXT PRIMARY KEY,
+  run_id               TEXT NOT NULL REFERENCES runs(id),
+  workflow_version_id  TEXT NOT NULL REFERENCES workflow_versions(id),
+  node_key             TEXT NOT NULL,
+  node_index           INTEGER NOT NULL CHECK (node_index >= 0),
+  kind                 TEXT NOT NULL,
+  node_spec_hash       TEXT NOT NULL,
+  status               TEXT NOT NULL CHECK (
+    status IN (
+      'PENDING', 'READY', 'RUNNING', 'WAITING_APPROVAL',
+      'SUCCEEDED', 'FAILED', 'CANCELLED', 'UNCERTAIN'
+    )
+  ),
+  created_at           TEXT NOT NULL,
+  ready_at             TEXT,
+  started_at           TEXT,
+  ended_at             TEXT,
+  output_digest        TEXT,
+  failure_code         TEXT,
+  failure_detail       TEXT,
+  UNIQUE(run_id, node_key),
+  UNIQUE(run_id, node_index)
+);
+
+CREATE INDEX node_runs_run_status_idx ON node_runs(run_id, status, node_index);
+CREATE INDEX node_runs_workflow_idx ON node_runs(workflow_version_id);
+
+CREATE TABLE node_attempts (
+  id                TEXT PRIMARY KEY,
+  node_run_id       TEXT NOT NULL REFERENCES node_runs(id),
+  ordinal           INTEGER NOT NULL CHECK (ordinal >= 1),
+  idempotency_key   TEXT NOT NULL UNIQUE,
+  status            TEXT NOT NULL CHECK (
+    status IN (
+      'PENDING', 'LEASED', 'RUNNING', 'WAITING',
+      'SUCCEEDED', 'FAILED', 'CANCELLED', 'UNCERTAIN'
+    )
+  ),
+  lease_owner       TEXT,
+  lease_epoch       INTEGER NOT NULL DEFAULT 0 CHECK (lease_epoch >= 0),
+  lease_expires_at  TEXT,
+  heartbeat_at      TEXT,
+  recovery_count    INTEGER NOT NULL DEFAULT 0 CHECK (recovery_count >= 0),
+  created_at        TEXT NOT NULL,
+  started_at        TEXT,
+  ended_at          TEXT,
+  result_digest     TEXT,
+  failure_code      TEXT,
+  failure_detail    TEXT,
+  UNIQUE(node_run_id, ordinal)
+);
+
+CREATE INDEX node_attempts_node_status_idx ON node_attempts(node_run_id, status, ordinal);
+CREATE INDEX node_attempts_claim_idx
+  ON node_attempts(status, lease_expires_at, node_run_id, ordinal);
+
+CREATE TABLE attempt_workspaces (
+  id                  TEXT PRIMARY KEY,
+  attempt_id          TEXT NOT NULL UNIQUE REFERENCES node_attempts(id),
+  repo_root_realpath  TEXT NOT NULL,
+  worktree_path       TEXT NOT NULL,
+  worktree_realpath   TEXT,
+  branch              TEXT NOT NULL,
+  base_commit         TEXT NOT NULL,
+  head_commit         TEXT,
+  tree_hash           TEXT,
+  status              TEXT NOT NULL CHECK (
+    status IN ('ALLOCATED', 'DIRTY', 'COMMITTED', 'PRESERVED', 'REMOVED', 'UNCERTAIN')
+  ),
+  created_at          TEXT NOT NULL,
+  updated_at          TEXT NOT NULL,
+  preserved_at        TEXT,
+  removed_at          TEXT
+);
+
+CREATE INDEX attempt_workspaces_status_idx ON attempt_workspaces(status, updated_at);
+CREATE UNIQUE INDEX attempt_workspaces_path_idx ON attempt_workspaces(worktree_path);
+
+CREATE TABLE provider_invocations (
+  id                    TEXT PRIMARY KEY,
+  run_id                TEXT NOT NULL REFERENCES runs(id),
+  node_run_id           TEXT NOT NULL REFERENCES node_runs(id),
+  attempt_id            TEXT NOT NULL REFERENCES node_attempts(id),
+  ordinal               INTEGER NOT NULL CHECK (ordinal >= 1),
+  status                TEXT NOT NULL CHECK (
+    status IN ('PREPARED', 'RUNNING', 'SUCCEEDED', 'FAILED', 'CANCELLED', 'UNCERTAIN')
+  ),
+  requested_provider    TEXT NOT NULL,
+  requested_model       TEXT NOT NULL,
+  requested_profile_id  TEXT NOT NULL,
+  route_set_id          TEXT,
+  provider_request_id   TEXT,
+  provider_session_id   TEXT,
+  provider_process_id   INTEGER,
+  provider_process_ref  TEXT,
+  observed_provider     TEXT,
+  observed_model        TEXT,
+  request_digest        TEXT NOT NULL,
+  result_status         TEXT,
+  result_digest         TEXT,
+  result_artifact_ref   TEXT,
+  prepared_at           TEXT NOT NULL,
+  started_at            TEXT,
+  completed_at          TEXT,
+  UNIQUE(attempt_id, ordinal)
+);
+
+CREATE INDEX provider_invocations_attempt_idx
+  ON provider_invocations(attempt_id, status, ordinal);
+CREATE UNIQUE INDEX provider_invocations_provider_request_idx
+  ON provider_invocations(requested_provider, provider_request_id)
+  WHERE provider_request_id IS NOT NULL;
+
+CREATE TABLE invocation_snapshots (
+  id                       TEXT PRIMARY KEY,
+  invocation_id            TEXT NOT NULL UNIQUE REFERENCES provider_invocations(id),
+  schema_version           TEXT NOT NULL,
+  route_manifest_json      TEXT NOT NULL,
+  route_digest             TEXT NOT NULL,
+  prompt_manifest_json     TEXT NOT NULL,
+  prompt_digest            TEXT NOT NULL,
+  context_manifest_json    TEXT NOT NULL,
+  context_digest           TEXT NOT NULL,
+  harness_manifest_json    TEXT NOT NULL,
+  harness_digest           TEXT NOT NULL,
+  policy_snapshot_hash     TEXT NOT NULL,
+  system_prompt_digest     TEXT NOT NULL,
+  user_prompt_digest       TEXT NOT NULL,
+  system_body_ref          TEXT NOT NULL,
+  user_body_ref            TEXT NOT NULL,
+  canonical_snapshot_json  TEXT NOT NULL,
+  snapshot_digest          TEXT NOT NULL,
+  created_at               TEXT NOT NULL
+);
+
+CREATE UNIQUE INDEX invocation_snapshots_digest_idx
+  ON invocation_snapshots(invocation_id, snapshot_digest);
+
+CREATE TRIGGER invocation_snapshots_immutable_update
+BEFORE UPDATE ON invocation_snapshots
+BEGIN
+  SELECT RAISE(ABORT, 'invocation_snapshots are immutable');
+END;
+
+CREATE TRIGGER invocation_snapshots_immutable_delete
+BEFORE DELETE ON invocation_snapshots
+BEGIN
+  SELECT RAISE(ABORT, 'invocation_snapshots are immutable');
+END;
+
+CREATE TABLE capability_leases (
+  id                    TEXT PRIMARY KEY,
+  run_id                TEXT NOT NULL REFERENCES runs(id),
+  node_run_id           TEXT NOT NULL REFERENCES node_runs(id),
+  attempt_id            TEXT NOT NULL REFERENCES node_attempts(id),
+  generation            INTEGER NOT NULL CHECK (generation >= 1),
+  epoch                 INTEGER NOT NULL CHECK (epoch >= 0),
+  status                TEXT NOT NULL CHECK (status IN ('ACTIVE', 'REVOKED', 'EXPIRED')),
+  capabilities_json     TEXT NOT NULL,
+  scope_json            TEXT NOT NULL,
+  policy_snapshot_hash  TEXT NOT NULL,
+  issuer                TEXT NOT NULL,
+  issued_at             TEXT NOT NULL,
+  expires_at            TEXT NOT NULL,
+  revoked_at            TEXT,
+  revoke_reason         TEXT,
+  UNIQUE(attempt_id, generation)
+);
+
+CREATE INDEX capability_leases_active_idx
+  ON capability_leases(attempt_id, status, expires_at, generation);
+
+CREATE TABLE guard_decisions (
+  id                           TEXT PRIMARY KEY,
+  run_id                       TEXT NOT NULL REFERENCES runs(id),
+  node_run_id                  TEXT REFERENCES node_runs(id),
+  attempt_id                   TEXT REFERENCES node_attempts(id),
+  invocation_id                TEXT REFERENCES provider_invocations(id),
+  phase                        TEXT NOT NULL CHECK (
+    phase IN ('run.preflight', 'route.before-approval', 'node.before-invoke', 'effect.before-execute')
+  ),
+  decision                     TEXT NOT NULL CHECK (decision IN ('allow', 'deny', 'require-approval')),
+  idempotency_key              TEXT NOT NULL UNIQUE,
+  payload_digest               TEXT NOT NULL,
+  policy_snapshot_hash         TEXT NOT NULL,
+  capability_lease_id          TEXT REFERENCES capability_leases(id),
+  capability_lease_generation  INTEGER,
+  approval_grant_id            TEXT REFERENCES approval_grants(id),
+  reason_code                  TEXT NOT NULL,
+  detail_json                  TEXT,
+  created_at                   TEXT NOT NULL
+);
+
+CREATE INDEX guard_decisions_run_phase_idx ON guard_decisions(run_id, phase, created_at);
+CREATE INDEX guard_decisions_attempt_idx ON guard_decisions(attempt_id, invocation_id);
+
+CREATE TABLE approval_grants (
+  id                           TEXT PRIMARY KEY,
+  checkpoint_id                TEXT NOT NULL REFERENCES checkpoints(id),
+  guard_decision_id            TEXT REFERENCES guard_decisions(id),
+  capability_lease_id          TEXT REFERENCES capability_leases(id),
+  capability_lease_generation  INTEGER NOT NULL CHECK (capability_lease_generation >= 1),
+  payload_digest               TEXT NOT NULL,
+  policy_snapshot_hash         TEXT NOT NULL,
+  allowed_response             TEXT NOT NULL,
+  actor_json                   TEXT NOT NULL,
+  granted_at                   TEXT NOT NULL,
+  revoked_at                   TEXT,
+  UNIQUE(checkpoint_id, capability_lease_generation)
+);
+
+CREATE INDEX approval_grants_lease_idx
+  ON approval_grants(capability_lease_id, capability_lease_generation);
+
+CREATE TABLE effect_receipts (
+  id                           TEXT PRIMARY KEY,
+  run_id                       TEXT NOT NULL REFERENCES runs(id),
+  node_run_id                  TEXT NOT NULL REFERENCES node_runs(id),
+  attempt_id                   TEXT NOT NULL REFERENCES node_attempts(id),
+  invocation_id                TEXT REFERENCES provider_invocations(id),
+  effect_key                   TEXT NOT NULL UNIQUE,
+  kind                         TEXT NOT NULL,
+  status                       TEXT NOT NULL CHECK (
+    status IN ('PREPARED', 'COMMITTED', 'FAILED', 'DENIED', 'CANCELLED', 'COMPENSATED', 'UNCERTAIN')
+  ),
+  request_digest               TEXT NOT NULL,
+  policy_snapshot_hash         TEXT NOT NULL,
+  lease_owner                  TEXT NOT NULL,
+  lease_epoch                  INTEGER NOT NULL CHECK (lease_epoch >= 0),
+  capability_lease_id          TEXT REFERENCES capability_leases(id),
+  capability_lease_generation  INTEGER,
+  guard_decision_id            TEXT REFERENCES guard_decisions(id),
+  approval_grant_id            TEXT REFERENCES approval_grants(id),
+  external_id                  TEXT,
+  result_digest                TEXT,
+  reconciliation_json          TEXT,
+  uncertainty_reason           TEXT,
+  parent_effect_id             TEXT REFERENCES effect_receipts(id),
+  prepared_at                  TEXT NOT NULL,
+  completed_at                 TEXT,
+  updated_at                   TEXT NOT NULL
+);
+
+CREATE INDEX effect_receipts_attempt_idx
+  ON effect_receipts(attempt_id, status, prepared_at);
+CREATE INDEX effect_receipts_reconcile_idx
+  ON effect_receipts(status, updated_at);
+CREATE INDEX effect_receipts_parent_idx ON effect_receipts(parent_effect_id);
+
+ALTER TABLE events
+  ADD COLUMN spec_version TEXT NOT NULL DEFAULT 'beaver.event/legacy-v0';
+ALTER TABLE events ADD COLUMN execution_id TEXT;
+ALTER TABLE events ADD COLUMN workflow_version_id TEXT REFERENCES workflow_versions(id);
+ALTER TABLE events ADD COLUMN ir_hash TEXT;
+ALTER TABLE events ADD COLUMN node_run_id TEXT REFERENCES node_runs(id);
+ALTER TABLE events ADD COLUMN attempt_id TEXT REFERENCES node_attempts(id);
+ALTER TABLE events ADD COLUMN causation_event_id INTEGER REFERENCES events(id);
+
+UPDATE events
+SET spec_version = 'beaver.event/legacy-v0',
+    execution_id = run_id,
+    workflow_version_id = (SELECT workflow_version_id FROM runs WHERE runs.id = events.run_id),
+    ir_hash = (SELECT ir_hash FROM runs WHERE runs.id = events.run_id);
+
+CREATE INDEX events_execution_idx ON events(execution_id, id);
+CREATE INDEX events_workflow_version_idx ON events(workflow_version_id, id);
+CREATE INDEX events_node_run_idx ON events(node_run_id, id);
+CREATE INDEX events_attempt_idx ON events(attempt_id, id);
+CREATE INDEX events_causation_idx ON events(causation_event_id);
+
+ALTER TABLE checkpoints ADD COLUMN runtime_schema_version TEXT;
+ALTER TABLE checkpoints ADD COLUMN lifecycle_state TEXT CHECK (
+  lifecycle_state IN ('OPEN', 'DECIDED', 'EXPIRED', 'CANCELLED')
+);
+ALTER TABLE checkpoints ADD COLUMN owner_kind TEXT CHECK (owner_kind IN ('run', 'node', 'effect'));
+ALTER TABLE checkpoints ADD COLUMN owner_id TEXT;
+ALTER TABLE checkpoints ADD COLUMN node_run_id TEXT REFERENCES node_runs(id);
+ALTER TABLE checkpoints ADD COLUMN effect_id TEXT REFERENCES effect_receipts(id);
+ALTER TABLE checkpoints ADD COLUMN generation INTEGER CHECK (generation >= 0);
+ALTER TABLE checkpoints ADD COLUMN payload_digest TEXT;
+ALTER TABLE checkpoints ADD COLUMN prompt_hash TEXT;
+ALTER TABLE checkpoints ADD COLUMN actor_json TEXT;
+ALTER TABLE checkpoints ADD COLUMN opened_at TEXT;
+ALTER TABLE checkpoints ADD COLUMN deadline_at TEXT;
+ALTER TABLE checkpoints ADD COLUMN decided_at TEXT;
+ALTER TABLE checkpoints ADD COLUMN decision_json TEXT;
+ALTER TABLE checkpoints ADD COLUMN approval_grant_id TEXT REFERENCES approval_grants(id);
+
+UPDATE checkpoints
+SET runtime_schema_version = 'legacy/v7',
+    lifecycle_state = CASE
+      WHEN status = 'pending' THEN 'OPEN'
+      WHEN status = 'answered' THEN 'DECIDED'
+      ELSE 'CANCELLED'
+    END,
+    owner_kind = 'run',
+    owner_id = run_id,
+    generation = rowid,
+    payload_digest = 'legacy:' || id,
+    prompt_hash = 'legacy:' || id,
+    opened_at = (SELECT started_at FROM runs WHERE runs.id = checkpoints.run_id);
+
+CREATE UNIQUE INDEX checkpoints_runtime_owner_generation_kind_idx
+  ON checkpoints(owner_kind, owner_id, generation, kind)
+  WHERE owner_kind IS NOT NULL AND owner_id IS NOT NULL AND generation IS NOT NULL;
+CREATE INDEX checkpoints_node_run_idx ON checkpoints(node_run_id, lifecycle_state);
+CREATE INDEX checkpoints_effect_idx ON checkpoints(effect_id, lifecycle_state);
+CREATE INDEX checkpoints_approval_grant_idx ON checkpoints(approval_grant_id);
