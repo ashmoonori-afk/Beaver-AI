@@ -16,12 +16,18 @@ export interface OpenDbOptions {
    * durable WAL test must pass a real file path.
    */
   wal?: boolean;
+  /** SQLite lock wait before returning SQLITE_BUSY. Defaults to 5 seconds. */
+  busyTimeoutMs?: number;
 }
 
-export function openDb({ path, wal = true }: OpenDbOptions): Db {
+export function openDb({ path, wal = true, busyTimeoutMs = 5_000 }: OpenDbOptions): Db {
+  if (!Number.isInteger(busyTimeoutMs) || busyTimeoutMs < 0) {
+    throw new Error('openDb: busyTimeoutMs must be a non-negative integer');
+  }
   const db = new DatabaseSync(path);
   // Foreign keys must be enabled per-connection in sqlite.
   db.exec('PRAGMA foreign_keys = ON');
+  db.exec(`PRAGMA busy_timeout = ${busyTimeoutMs}`);
   if (wal) db.exec('PRAGMA journal_mode = WAL');
   return db;
 }

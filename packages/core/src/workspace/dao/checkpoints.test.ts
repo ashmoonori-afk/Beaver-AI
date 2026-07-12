@@ -36,6 +36,9 @@ describe('checkpoints DAO', () => {
     });
     expect(inserted.response).toBeNull();
     expect(inserted.status).toBe('pending');
+    expect(inserted.lifecycle_state).toBe('OPEN');
+    expect(inserted.owner_kind).toBe('run');
+    expect(inserted.owner_id).toBe('r1');
 
     const fetched = getCheckpoint(db, 'c1');
     expect(fetched).toEqual(inserted);
@@ -57,6 +60,8 @@ describe('checkpoints DAO', () => {
     const fetched = getCheckpoint(db, 'c1');
     expect(fetched?.response).toBe('yes, go');
     expect(fetched?.status).toBe('answered');
+    expect(fetched?.lifecycle_state).toBe('DECIDED');
+    expect(fetched?.decision_json).toBe(JSON.stringify({ kind: 'selection', value: 'yes, go' }));
   });
 
   it('preserves the first decision and rejects a duplicate answer', () => {

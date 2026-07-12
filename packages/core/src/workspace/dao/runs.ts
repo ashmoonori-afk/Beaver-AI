@@ -14,6 +14,18 @@ export const RunRowSchema = z.object({
   started_at: z.string(),
   ended_at: z.string().nullable(),
   spent_usd: z.number(),
+  execution_id: z.string().nullable(),
+  workflow_version_id: z.string().nullable(),
+  ir_hash: z.string().nullable(),
+  runtime_schema_version: z.string().nullable(),
+  parent_run_id: z.string().nullable(),
+  fork_node_key: z.string().nullable(),
+  lease_owner: z.string().nullable(),
+  lease_epoch: z.number().int(),
+  lease_expires_at: z.string().nullable(),
+  cancellation_requested_at: z.string().nullable(),
+  cancellation_requested_by: z.string().nullable(),
+  cancellation_reason: z.string().nullable(),
 });
 export type RunRow = z.infer<typeof RunRowSchema>;
 
@@ -39,6 +51,30 @@ export function getRun(db: Db, id: string): RunRow | null {
   const row = db.prepare('SELECT * FROM runs WHERE id = ?').get(id);
   if (!row) return null;
   return RunRowSchema.parse(row);
+}
+
+export interface RunRuntimeIdentity {
+  executionId: string;
+  workflowVersionId: string;
+  irHash: string;
+}
+
+export function getRunRuntimeIdentity(db: Db, id: string): RunRuntimeIdentity | null {
+  const run = getRun(db, id);
+  if (
+    !run ||
+    run.runtime_schema_version !== 'beaver.runtime/v1' ||
+    !run.execution_id ||
+    !run.workflow_version_id ||
+    !run.ir_hash
+  ) {
+    return null;
+  }
+  return {
+    executionId: run.execution_id,
+    workflowVersionId: run.workflow_version_id,
+    irHash: run.ir_hash,
+  };
 }
 
 export function updateRunStatus(db: Db, id: string, status: string): void {

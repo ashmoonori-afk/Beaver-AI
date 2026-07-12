@@ -10,6 +10,12 @@ export * from './types/event.js';
 export * from './types/tool.js';
 export * from './types/provider.js';
 
+// events/ (typed durable workflow ledger)
+export * from './events/schema.js';
+export * from './events/append.js';
+export * from './events/follow.js';
+export * from './events/legacy.js';
+
 // plan/
 export * from './plan/schema.js';
 export * from './plan/cycle.js';
@@ -105,6 +111,7 @@ export * from './wiki/checkpoint-hook.js';
 // workspace/ (SQLite ledger)
 export * from './workspace/db.js';
 export * from './workspace/migrate.js';
+export * from './workspace/transaction.js';
 export * from './workspace/project-id.js';
 export * from './workspace/task-id.js';
 export * from './workspace/dao/projects.js';
