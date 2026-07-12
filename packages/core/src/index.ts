@@ -156,6 +156,10 @@ export * from './workflow/adapters/common.js';
 export * from './workflow/adapters/plan.js';
 export * from './workflow/adapters/prd.js';
 
+// runtime/ — durable scheduler ownership and stale-writer fencing
+export * from './runtime/errors.js';
+export * from './runtime/lease.js';
+
 // prd/ (v0.2 — author + render + freeze + parse + dispatcher + reviewer)
 export * from './prd/render.js';
 export * from './prd/validate.js';

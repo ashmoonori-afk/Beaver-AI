@@ -105,4 +105,11 @@ describe('@beaver-ai/core barrel', () => {
     expect(typeof core.compilePrdWorkflowV1).toBe('function');
     expect(typeof core.persistCompiledWorkflowRun).toBe('function');
   });
+
+  it('exposes durable lease and fencing primitives', () => {
+    expect(typeof core.claimRunLease).toBe('function');
+    expect(typeof core.claimAttemptLease).toBe('function');
+    expect(typeof core.commitAttemptCompletion).toBe('function');
+    expect(core.RuntimeLeaseError).toBeDefined();
+  });
 });
