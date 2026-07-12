@@ -110,6 +110,8 @@ describe('@beaver-ai/core barrel', () => {
     expect(typeof core.claimRunLease).toBe('function');
     expect(typeof core.claimAttemptLease).toBe('function');
     expect(typeof core.commitAttemptCompletion).toBe('function');
+    expect(typeof core.prepareProviderInvocation).toBe('function');
+    expect(typeof core.commitProviderInvocationStart).toBe('function');
     expect(core.RuntimeLeaseError).toBeDefined();
   });
 

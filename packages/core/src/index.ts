@@ -159,6 +159,7 @@ export * from './workflow/adapters/prd.js';
 // runtime/ — durable scheduler ownership and stale-writer fencing
 export * from './runtime/errors.js';
 export * from './runtime/lease.js';
+export * from './runtime/invocation.js';
 
 // prompts/v1 — serializable Senpi-inspired registry and fail-closed resolver
 export * from './prompts/v1/registry.js';

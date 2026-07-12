@@ -266,6 +266,50 @@ BEGIN
   SELECT RAISE(ABORT, 'invocation_snapshots are immutable');
 END;
 
+CREATE TRIGGER provider_invocations_identity_immutable
+BEFORE UPDATE ON provider_invocations
+WHEN
+  NEW.run_id IS NOT OLD.run_id OR
+  NEW.node_run_id IS NOT OLD.node_run_id OR
+  NEW.attempt_id IS NOT OLD.attempt_id OR
+  NEW.ordinal IS NOT OLD.ordinal OR
+  NEW.requested_provider IS NOT OLD.requested_provider OR
+  NEW.requested_model IS NOT OLD.requested_model OR
+  NEW.requested_profile_id IS NOT OLD.requested_profile_id OR
+  NEW.route_set_id IS NOT OLD.route_set_id OR
+  NEW.request_digest IS NOT OLD.request_digest OR
+  NEW.prepared_at IS NOT OLD.prepared_at
+BEGIN
+  SELECT RAISE(ABORT, 'provider invocation request identity is immutable');
+END;
+
+CREATE TRIGGER provider_invocations_snapshot_before_transition
+BEFORE UPDATE OF status ON provider_invocations
+WHEN NEW.status <> 'PREPARED' AND NOT EXISTS (
+  SELECT 1 FROM invocation_snapshots WHERE invocation_id = OLD.id
+)
+BEGIN
+  SELECT RAISE(ABORT, 'provider invocation requires immutable snapshot');
+END;
+
+CREATE TRIGGER provider_invocations_status_transition
+BEFORE UPDATE OF status ON provider_invocations
+WHEN NOT (
+  NEW.status = OLD.status OR
+  (OLD.status = 'PREPARED' AND NEW.status IN ('RUNNING', 'FAILED', 'CANCELLED')) OR
+  (OLD.status = 'RUNNING' AND NEW.status IN ('SUCCEEDED', 'FAILED', 'CANCELLED', 'UNCERTAIN')) OR
+  (OLD.status = 'UNCERTAIN' AND NEW.status IN ('SUCCEEDED', 'FAILED', 'CANCELLED'))
+)
+BEGIN
+  SELECT RAISE(ABORT, 'invalid provider invocation status transition');
+END;
+
+CREATE TRIGGER provider_invocations_immutable_delete
+BEFORE DELETE ON provider_invocations
+BEGIN
+  SELECT RAISE(ABORT, 'provider invocations are append-only receipts');
+END;
+
 CREATE TABLE capability_leases (
   id                    TEXT PRIMARY KEY,
   run_id                TEXT NOT NULL REFERENCES runs(id),
