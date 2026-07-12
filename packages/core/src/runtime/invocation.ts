@@ -101,19 +101,36 @@ export const InvocationContextManifestSchema = z
   });
 export type InvocationContextManifest = z.infer<typeof InvocationContextManifestSchema>;
 
-export const InvocationHarnessManifestSchema = z.strictObject({
-  schemaVersion: z.literal(HARNESS_MANIFEST_SCHEMA_VERSION),
-  harnessId: ReferenceSchema,
-  harnessVersion: ReferenceSchema,
-  adapterId: ReferenceSchema,
-  adapterVersion: ReferenceSchema,
-  toolManifestDigest: Sha256Schema,
-  sandboxPolicyDigest: Sha256Schema,
-  capabilityLease: z.strictObject({
-    id: ReferenceSchema,
-    generation: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
-  }),
-});
+export const InvocationHarnessManifestSchema = z
+  .strictObject({
+    schemaVersion: z.literal(HARNESS_MANIFEST_SCHEMA_VERSION),
+    harnessId: ReferenceSchema,
+    harnessVersion: ReferenceSchema,
+    adapterId: ReferenceSchema,
+    adapterVersion: ReferenceSchema,
+    toolManifestDigest: Sha256Schema,
+    sandboxPolicyDigest: Sha256Schema,
+    /** Exact provider-hook manifests this invocation may activate. */
+    hookManifestDigests: z.array(Sha256Schema).max(64).optional(),
+    capabilityLease: z.strictObject({
+      id: ReferenceSchema,
+      generation: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+    }),
+  })
+  .superRefine((manifest, context) => {
+    const hookManifestDigests = manifest.hookManifestDigests ?? [];
+    const sorted = [...hookManifestDigests].sort();
+    if (
+      new Set(hookManifestDigests).size !== hookManifestDigests.length ||
+      sorted.some((digest, index) => digest !== hookManifestDigests[index])
+    ) {
+      context.addIssue({
+        code: 'custom',
+        path: ['hookManifestDigests'],
+        message: 'hook manifest digests must be unique and lexically sorted',
+      });
+    }
+  });
 export type InvocationHarnessManifest = z.infer<typeof InvocationHarnessManifestSchema>;
 
 export const InvocationPromptBodyRefSchema = z.strictObject({
@@ -206,6 +223,8 @@ export interface StartProviderInvocationInput {
   readonly providerSessionId?: string;
   readonly providerProcessId?: number;
   readonly providerProcessRef?: string;
+  /** Runner-owned provider session deadline; required before issuing a hook session. */
+  readonly providerSessionExpiresAt?: string;
 }
 
 export interface ProviderInvocationIdentity {
@@ -268,6 +287,7 @@ interface ProviderInvocationRow {
   readonly provider_session_id: string | null;
   readonly provider_process_id: number | null;
   readonly provider_process_ref: string | null;
+  readonly provider_session_expires_at: string | null;
 }
 
 interface InvocationSnapshotRow {
@@ -612,6 +632,22 @@ export function commitProviderInvocationStart(
   const providerSessionId = parseOptionalReference(input.providerSessionId, 'providerSessionId');
   const providerProcessRef = parseOptionalReference(input.providerProcessRef, 'providerProcessRef');
   const providerProcessId = parseOptionalProcessId(input.providerProcessId, invocationId);
+  const providerSessionExpiresAt = parseOptionalSessionDeadline(
+    input.providerSessionExpiresAt,
+    now,
+    input.lease.expiresAt,
+    invocationId,
+  );
+  if (
+    providerSessionExpiresAt !== null &&
+    (providerSessionId === null || providerProcessId === null || providerProcessRef === null)
+  ) {
+    throw contractError(
+      'INVOCATION_INVALID_INPUT',
+      invocationId,
+      'provider session deadline requires session, PID, and process start identity',
+    );
+  }
 
   return withAttemptLeaseFence(db, { lease: input.lease, now }, (transaction) => {
     const verified = verifyInvocationSnapshot(transaction, invocationId);
@@ -633,7 +669,8 @@ export function commitProviderInvocationStart(
       .prepare(
         `UPDATE provider_invocations
          SET status = 'RUNNING', started_at = ?, provider_request_id = ?,
-             provider_session_id = ?, provider_process_id = ?, provider_process_ref = ?
+             provider_session_id = ?, provider_process_id = ?, provider_process_ref = ?,
+             provider_session_expires_at = ?
          WHERE id = ? AND attempt_id = ? AND status = 'PREPARED'
          RETURNING id`,
       )
@@ -643,6 +680,7 @@ export function commitProviderInvocationStart(
         providerSessionId,
         providerProcessId,
         providerProcessRef,
+        providerSessionExpiresAt,
         invocationId,
         input.lease.attemptId,
       );
@@ -655,6 +693,32 @@ export function commitProviderInvocationStart(
     }
     return verifyInvocationSnapshot(transaction, invocationId);
   });
+}
+
+function parseOptionalSessionDeadline(
+  value: unknown,
+  startedAt: string,
+  attemptExpiresAt: string,
+  invocationId: string,
+): string | null {
+  if (value === undefined) return null;
+  if (typeof value !== 'string') {
+    throw contractError(
+      'INVOCATION_INVALID_INPUT',
+      invocationId,
+      'provider session deadline must be a canonical ISO-8601 timestamp',
+    );
+  }
+  const deadline = parseTimestamp(value, invocationId);
+  const attemptDeadline = parseTimestamp(attemptExpiresAt, invocationId);
+  if (deadline <= startedAt || deadline > attemptDeadline) {
+    throw contractError(
+      'INVOCATION_INVALID_INPUT',
+      invocationId,
+      'provider session deadline must be after start and no later than the attempt lease',
+    );
+  }
+  return deadline;
 }
 
 function normalizeSnapshotInput(input: {
@@ -839,7 +903,7 @@ function readInvocation(db: Db, invocationId: string): ProviderInvocationRow | u
               requested_provider, requested_model, requested_profile_id,
               route_set_id, request_digest, prepared_at, started_at,
               provider_request_id, provider_session_id, provider_process_id,
-              provider_process_ref
+              provider_process_ref, provider_session_expires_at
        FROM provider_invocations WHERE id = ?`,
     )
     .get(invocationId) as ProviderInvocationRow | undefined;
@@ -856,7 +920,7 @@ function readInvocationBySlot(
               requested_provider, requested_model, requested_profile_id,
               route_set_id, request_digest, prepared_at, started_at,
               provider_request_id, provider_session_id, provider_process_id,
-              provider_process_ref
+              provider_process_ref, provider_session_expires_at
        FROM provider_invocations WHERE attempt_id = ? AND ordinal = ?`,
     )
     .get(attemptId, ordinal) as ProviderInvocationRow | undefined;

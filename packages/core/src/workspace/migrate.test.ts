@@ -22,7 +22,9 @@ const EXPECTED_TABLES = [
   'effect_receipts',
   'evidence_bundles',
   'events',
+  'fork_reused_nodes',
   'guard_decisions',
+  'hook_manifests',
   'invocation_snapshots',
   'invocation_cost_receipts',
   'log_lines',
@@ -34,6 +36,10 @@ const EXPECTED_TABLES = [
   'prd_tasks',
   'projects',
   'provider_invocations',
+  'provider_hook_calls',
+  'provider_hook_nonces',
+  'provider_hook_sessions',
+  'provider_hook_static_effect_bindings',
   'prompt_snapshot_components',
   'prompt_snapshots',
   'rate_table',
@@ -44,6 +50,7 @@ const EXPECTED_TABLES = [
   'usage_observations',
   'verification_results',
   'workflow_definitions',
+  'workflow_forks',
   'workflow_versions',
 ];
 
@@ -57,9 +64,12 @@ const EXPECTED_MIGRATIONS = [
   '007_remove_budget_columns',
   '008_workflow_runtime',
   '009_evidence_provenance',
+  '010_hook_runtime',
+  '011_fork_lineage',
+  '012_terminal_event_guard',
 ];
 
-const LEGACY_MIGRATIONS = EXPECTED_MIGRATIONS.slice(0, -2);
+const LEGACY_MIGRATIONS = EXPECTED_MIGRATIONS.slice(0, 7);
 
 const MIGRATIONS_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'migrations');
 
@@ -526,6 +536,9 @@ describe('runMigrations', () => {
         '007_remove_budget_columns',
         '008_workflow_runtime',
         '009_evidence_provenance',
+        '010_hook_runtime',
+        '011_fork_lineage',
+        '012_terminal_event_guard',
       ]);
       expect(upgraded.skipped).toEqual(LEGACY_MIGRATIONS.slice(0, -1));
 
@@ -598,7 +611,13 @@ describe('runMigrations', () => {
       db = openDb({ path: databasePath });
 
       const upgraded = runMigrations(db, MIGRATIONS_DIR);
-      expect(upgraded.applied).toEqual(['008_workflow_runtime', '009_evidence_provenance']);
+      expect(upgraded.applied).toEqual([
+        '008_workflow_runtime',
+        '009_evidence_provenance',
+        '010_hook_runtime',
+        '011_fork_lineage',
+        '012_terminal_event_guard',
+      ]);
       expect(upgraded.skipped).toEqual(LEGACY_MIGRATIONS);
 
       expect(
@@ -724,7 +743,13 @@ describe('runMigrations', () => {
       ).toEqual(LEGACY_MIGRATIONS);
 
       const retried = runMigrations(db, MIGRATIONS_DIR);
-      expect(retried.applied).toEqual(['008_workflow_runtime', '009_evidence_provenance']);
+      expect(retried.applied).toEqual([
+        '008_workflow_runtime',
+        '009_evidence_provenance',
+        '010_hook_runtime',
+        '011_fork_lineage',
+        '012_terminal_event_guard',
+      ]);
       expect(retried.skipped).toEqual(LEGACY_MIGRATIONS);
       expect(listUserTables(db)).toContain('workflow_definitions');
     } finally {

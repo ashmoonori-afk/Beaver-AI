@@ -163,6 +163,18 @@ export * from './runtime/errors.js';
 export * from './runtime/lease.js';
 export * from './runtime/invocation.js';
 export * from './runtime/guard-effects.js';
+export * from './runtime/usage.js';
+export * from './runtime/hook-attestation.js';
+
+// scheduler/ — pinned graph execution, recovery, coordination, and fork lineage
+export * from './scheduler/durable-scheduler.js';
+export * from './scheduler/coordinator.js';
+export * from './scheduler/recovery.js';
+export * from './scheduler/fork.js';
+export * from './workflow/executors/registry.js';
+
+// inspection/ — canonical, redacted read-only projection
+export * from './inspection/projection.js';
 
 // verification/ — immutable proof bundles and durable success gates
 export * from './verification/evidence-bundle.js';

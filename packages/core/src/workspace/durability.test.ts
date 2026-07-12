@@ -66,6 +66,9 @@ describe('durability', () => {
       '007_remove_budget_columns',
       '008_workflow_runtime',
       '009_evidence_provenance',
+      '010_hook_runtime',
+      '011_fork_lineage',
+      '012_terminal_event_guard',
     ]);
     expect(second.applied).toEqual([]);
     expect(second.skipped).toEqual([
@@ -78,6 +81,9 @@ describe('durability', () => {
       '007_remove_budget_columns',
       '008_workflow_runtime',
       '009_evidence_provenance',
+      '010_hook_runtime',
+      '011_fork_lineage',
+      '012_terminal_event_guard',
     ]);
   });
 

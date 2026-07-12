@@ -22,6 +22,7 @@ const T0 = '2026-07-12T00:00:00.000Z';
 const T1 = '2026-07-12T00:00:01.000Z';
 const T5 = '2026-07-12T00:00:05.000Z';
 const T6 = '2026-07-12T00:00:06.000Z';
+const T11 = '2026-07-12T00:00:11.000Z';
 const RAW_SYSTEM = 'SYSTEM SECRET should never enter sqlite';
 const RAW_USER = 'USER SECRET should never enter sqlite';
 
@@ -466,6 +467,101 @@ describe('snapshot-before-provider-start contract', () => {
         now: T1,
       }),
     ).toThrowError(expect.objectContaining({ code: 'INVOCATION_START_REJECTED' }));
+  });
+
+  it('commits one attempt-bounded provider session deadline and makes it immutable', () => {
+    const lease = claimAttempt();
+    const prepared = prepareProviderInvocation(db, snapshotInput(lease));
+
+    expect(() =>
+      commitProviderInvocationStart(db, {
+        lease,
+        invocationId: prepared.invocationId,
+        now: T1,
+        providerSessionExpiresAt: T6,
+      }),
+    ).toThrowError(expect.objectContaining({ code: 'INVOCATION_INVALID_INPUT' }));
+    expect(
+      db
+        .prepare(
+          'SELECT status, provider_session_expires_at FROM provider_invocations WHERE id = ?',
+        )
+        .get(prepared.invocationId),
+    ).toEqual({ status: 'PREPARED', provider_session_expires_at: null });
+
+    commitProviderInvocationStart(db, {
+      lease,
+      invocationId: prepared.invocationId,
+      now: T1,
+      providerSessionId: 'provider-session-deadline',
+      providerProcessId: 4242,
+      providerProcessRef: 'process-start-deadline',
+      providerSessionExpiresAt: T6,
+    });
+    expect(
+      db
+        .prepare(
+          `SELECT status, started_at, provider_session_id,
+                  provider_process_id, provider_process_ref,
+                  provider_session_expires_at
+           FROM provider_invocations WHERE id = ?`,
+        )
+        .get(prepared.invocationId),
+    ).toEqual({
+      status: 'RUNNING',
+      started_at: T1,
+      provider_session_id: 'provider-session-deadline',
+      provider_process_id: 4242,
+      provider_process_ref: 'process-start-deadline',
+      provider_session_expires_at: T6,
+    });
+    expect(() =>
+      db
+        .prepare('UPDATE provider_invocations SET provider_session_expires_at = ? WHERE id = ?')
+        .run(T5, prepared.invocationId),
+    ).toThrow(/provider session deadline is immutable/);
+    expect(() =>
+      db
+        .prepare('UPDATE provider_invocations SET provider_session_expires_at = NULL WHERE id = ?')
+        .run(prepared.invocationId),
+    ).toThrow(/provider session deadline is immutable/);
+  });
+
+  it('rejects provider session deadlines outside the start and attempt lease window', () => {
+    const lease = claimAttempt();
+    const prepared = prepareProviderInvocation(db, snapshotInput(lease));
+    const base = {
+      lease,
+      invocationId: prepared.invocationId,
+      now: T1,
+      providerSessionId: 'provider-session-window',
+      providerProcessId: 4242,
+      providerProcessRef: 'process-start-window',
+    } as const;
+
+    expect(() =>
+      commitProviderInvocationStart(db, { ...base, providerSessionExpiresAt: T1 }),
+    ).toThrowError(expect.objectContaining({ code: 'INVOCATION_INVALID_INPUT' }));
+    expect(() =>
+      commitProviderInvocationStart(db, { ...base, providerSessionExpiresAt: T11 }),
+    ).toThrowError(expect.objectContaining({ code: 'INVOCATION_INVALID_INPUT' }));
+    expect(
+      db
+        .prepare(
+          'SELECT status, provider_session_expires_at FROM provider_invocations WHERE id = ?',
+        )
+        .get(prepared.invocationId),
+    ).toEqual({ status: 'PREPARED', provider_session_expires_at: null });
+  });
+
+  it('preserves legacy v1 harness snapshot bytes when hookManifestDigests is absent', () => {
+    const lease = claimAttempt();
+    const prepared = prepareProviderInvocation(db, snapshotInput(lease));
+    expect(prepared.canonicalSnapshotJson).not.toContain('hookManifestDigests');
+
+    const verified = verifyInvocationSnapshot(db, prepared.invocationId);
+    expect(verified.canonicalSnapshotJson).toBe(prepared.canonicalSnapshotJson);
+    expect(verified.snapshotDigest).toBe(prepared.snapshotDigest);
   });
 
   it('lets a recovered owner proceed while a stale lease writes zero rows', () => {

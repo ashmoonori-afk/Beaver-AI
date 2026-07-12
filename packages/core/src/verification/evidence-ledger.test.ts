@@ -673,6 +673,10 @@ describe('009 evidence provenance migration', () => {
       '../workspace/migrations',
     );
     fs.cpSync(source, temp, { recursive: true });
+    for (const file of fs.readdirSync(temp)) {
+      const ordinal = Number.parseInt(file.slice(0, 3), 10);
+      if (Number.isFinite(ordinal) && ordinal > 9) fs.rmSync(path.join(temp, file));
+    }
     const db = openDb({ path: ':memory:' });
     opened.push(db);
 
