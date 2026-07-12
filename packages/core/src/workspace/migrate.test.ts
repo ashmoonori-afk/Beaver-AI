@@ -24,6 +24,7 @@ const EXPECTED_TABLES = [
   'events',
   'guard_decisions',
   'invocation_snapshots',
+  'invocation_cost_receipts',
   'log_lines',
   'model_catalog_snapshots',
   'node_attempts',
@@ -40,6 +41,7 @@ const EXPECTED_TABLES = [
   'route_sets',
   'runs',
   'tasks',
+  'usage_observations',
   'verification_results',
   'workflow_definitions',
   'workflow_versions',
@@ -190,6 +192,32 @@ describe('runMigrations', () => {
         'approval_grant_id',
       ]),
     );
+    expect(columnNames(db, 'usage_observations')).toEqual(
+      expect.arrayContaining([
+        'invocation_id',
+        'attempt_id',
+        'provider_request_id',
+        'authority',
+        'collection_method',
+        'input_tokens',
+        'cache_read_input_tokens',
+        'canonical_json',
+        'observation_digest',
+      ]),
+    );
+    expect(columnNames(db, 'invocation_cost_receipts')).toEqual(
+      expect.arrayContaining([
+        'usage_observation_id',
+        'invocation_id',
+        'attempt_id',
+        'rate_source',
+        'rate_version',
+        'rate_effective_at',
+        'rate_snapshot_hash',
+        'total_usd',
+        'receipt_digest',
+      ]),
+    );
 
     expect(() =>
       db.exec(`
@@ -216,6 +244,83 @@ describe('runMigrations', () => {
                   'NOT_A_STATE', '2026-07-12');
       `),
     ).toThrow();
+    closeDb(db);
+  });
+
+  it('rejects terminal provider rows without exact usage and conditional cost provenance', () => {
+    const db = openDb({ path: ':memory:' });
+    runMigrations(db);
+    seedV1Attempt(db);
+    expect(() =>
+      db.exec(`
+        INSERT INTO provider_invocations
+          (id, run_id, node_run_id, attempt_id, ordinal, status,
+           requested_provider, requested_model, requested_profile_id,
+           request_digest, prepared_at, observed_provider, observed_model,
+           result_status, result_digest, completed_at)
+        VALUES
+          ('terminal-insert', 'runtime-run', 'runtime-node', 'runtime-attempt', 1,
+           'SUCCEEDED', 'anthropic', 'claude', 'coder', 'sha256:request',
+           '2026-07-13T00:00:01.000Z', 'anthropic', 'claude', 'success',
+           'sha256:result', '2026-07-13T00:00:03.000Z');
+      `),
+    ).toThrow(/invalid provider invocation prepare contract/);
+    db.exec(`
+      INSERT INTO provider_invocations
+        (id, run_id, node_run_id, attempt_id, ordinal, status,
+         requested_provider, requested_model, requested_profile_id,
+         request_digest, prepared_at)
+      VALUES
+        ('invocation-1', 'runtime-run', 'runtime-node', 'runtime-attempt', 1,
+         'PREPARED', 'anthropic', 'claude', 'coder', 'sha256:request',
+         '2026-07-13T00:00:01.000Z');
+      INSERT INTO invocation_snapshots
+        (id, invocation_id, schema_version, route_manifest_json, route_digest,
+         prompt_manifest_json, prompt_digest, context_manifest_json, context_digest,
+         harness_manifest_json, harness_digest, policy_snapshot_hash,
+         system_prompt_digest, user_prompt_digest, system_body_ref, user_body_ref,
+         canonical_snapshot_json, snapshot_digest, created_at)
+      VALUES
+        ('snapshot-1', 'invocation-1', 'beaver.invocation-snapshot/v1', '{}',
+         'sha256:route', '{}', 'sha256:prompt', '{}', 'sha256:context', '{}',
+         'sha256:harness', 'sha256:policy', 'sha256:system', 'sha256:user',
+         'enc+local://sha256/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+         'enc+local://sha256/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+         '{}', 'sha256:snapshot', '2026-07-13T00:00:01.000Z');
+      UPDATE provider_invocations
+      SET status='RUNNING', started_at='2026-07-13T00:00:02.000Z',
+          provider_request_id='request-1'
+      WHERE id='invocation-1';
+    `);
+
+    expect(() =>
+      db
+        .prepare(
+          `UPDATE provider_invocations
+         SET status='SUCCEEDED', observed_provider='anthropic', observed_model='claude',
+             result_status='success', result_digest='sha256:result',
+             completed_at='2026-07-13T00:00:03.000Z'
+         WHERE id='invocation-1'`,
+        )
+        .run(),
+    ).toThrow(/usage\/cost provenance/);
+
+    expect(() =>
+      db
+        .prepare(
+          `INSERT INTO usage_observations
+          (id, invocation_id, run_id, node_run_id, attempt_id, provider_request_id,
+           observed_provider, observed_model, invocation_status, provider_result_status,
+           result_digest, authority, collection_method, source_id, source_version,
+           canonical_json, observation_digest, observed_at)
+         VALUES
+          ('usage-1', 'invocation-1', 'runtime-run', 'runtime-node', 'runtime-attempt',
+           'request-1', 'anthropic', 'claude', 'SUCCEEDED', 'success', 'sha256:result',
+           'unavailable', 'inline-response', 'provider', '1', '{}',
+           'sha256:observation', '2026-07-13T00:00:03.000Z')`,
+        )
+        .run(),
+    ).toThrow(/invalid usage observation contract/);
     closeDb(db);
   });
 

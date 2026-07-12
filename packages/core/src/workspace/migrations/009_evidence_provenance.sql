@@ -2,9 +2,8 @@
 -- Immutable evidence and provenance ledger.
 --
 -- This migration deliberately leaves the legacy artifacts/costs shapes intact.
--- Runtime-v1 evidence is keyed by node attempt and content hashes; future cost
--- enrichment can be added once provider completion has a single authoritative
--- writer instead of weakening this append-only boundary with nullable claims.
+-- Runtime-v1 adds invocation-owned usage and numeric cost receipts instead of
+-- weakening those compatibility tables with nullable provenance claims.
 
 CREATE TABLE model_catalog_snapshots (
   id                  TEXT PRIMARY KEY,
@@ -184,6 +183,305 @@ CREATE TABLE review_verdicts (
 
 CREATE INDEX review_verdicts_bundle_idx
   ON review_verdicts(evidence_bundle_id, verdict, evaluation_id);
+
+-- One immutable observation exists for every terminal provider invocation.
+-- `unavailable` is represented by NULL token fields and deliberately has no
+-- numeric cost receipt; it is never collapsed into a zero-token call.
+CREATE TABLE usage_observations (
+  id                         TEXT PRIMARY KEY,
+  invocation_id              TEXT NOT NULL UNIQUE REFERENCES provider_invocations(id),
+  run_id                     TEXT NOT NULL REFERENCES runs(id),
+  node_run_id                TEXT NOT NULL REFERENCES node_runs(id),
+  attempt_id                 TEXT NOT NULL REFERENCES node_attempts(id),
+  provider_request_id        TEXT,
+  observed_provider          TEXT NOT NULL,
+  observed_model             TEXT NOT NULL,
+  invocation_status          TEXT NOT NULL CHECK (
+    invocation_status IN ('SUCCEEDED', 'FAILED', 'CANCELLED', 'UNCERTAIN')
+  ),
+  provider_result_status     TEXT NOT NULL,
+  result_digest              TEXT NOT NULL,
+  result_artifact_ref        TEXT,
+  authority                  TEXT NOT NULL CHECK (
+    authority IN ('authoritative', 'provider-estimated', 'local-estimated', 'unavailable')
+  ),
+  collection_method          TEXT NOT NULL CHECK (
+    collection_method IN ('inline-response', 'provider-request-query', 'unreconciled')
+  ),
+  source_id                  TEXT NOT NULL,
+  source_version             TEXT NOT NULL,
+  input_tokens               INTEGER,
+  output_tokens              INTEGER,
+  cache_read_input_tokens    INTEGER,
+  cache_write_input_tokens   INTEGER,
+  canonical_json             TEXT NOT NULL CHECK (json_valid(canonical_json) = 1),
+  observation_digest         TEXT NOT NULL UNIQUE,
+  observed_at                TEXT NOT NULL CHECK (julianday(observed_at) IS NOT NULL),
+  CHECK (
+    (
+      authority = 'unavailable' AND
+      input_tokens IS NULL AND output_tokens IS NULL AND
+      cache_read_input_tokens IS NULL AND cache_write_input_tokens IS NULL
+    ) OR (
+      authority <> 'unavailable' AND
+      input_tokens >= 0 AND output_tokens >= 0 AND
+      cache_read_input_tokens >= 0 AND cache_write_input_tokens >= 0 AND
+      cache_read_input_tokens + cache_write_input_tokens <= input_tokens
+    )
+  ),
+  CHECK (
+    collection_method <> 'unreconciled' OR
+    (authority = 'unavailable' AND invocation_status = 'UNCERTAIN')
+  ),
+  CHECK (invocation_status <> 'UNCERTAIN' OR authority = 'unavailable')
+);
+
+CREATE INDEX usage_observations_run_idx
+  ON usage_observations(run_id, observed_at);
+CREATE INDEX usage_observations_attempt_idx
+  ON usage_observations(attempt_id, invocation_id);
+CREATE INDEX usage_observations_request_idx
+  ON usage_observations(observed_provider, provider_request_id)
+  WHERE provider_request_id IS NOT NULL;
+
+-- Numeric USD is a derived accounting fact bound to the exact usage and
+-- immutable rate row; it does not participate in execution state.
+CREATE TABLE invocation_cost_receipts (
+  id                         TEXT PRIMARY KEY,
+  usage_observation_id       TEXT NOT NULL UNIQUE REFERENCES usage_observations(id),
+  invocation_id              TEXT NOT NULL UNIQUE REFERENCES provider_invocations(id),
+  run_id                     TEXT NOT NULL REFERENCES runs(id),
+  node_run_id                TEXT NOT NULL REFERENCES node_runs(id),
+  attempt_id                 TEXT NOT NULL REFERENCES node_attempts(id),
+  rate_kind                  TEXT NOT NULL CHECK (
+    rate_kind IN ('token-rate', 'provider-reported')
+  ),
+  rate_source                TEXT NOT NULL,
+  rate_version               TEXT NOT NULL,
+  rate_effective_at          TEXT NOT NULL CHECK (julianday(rate_effective_at) IS NOT NULL),
+  rate_snapshot_hash         TEXT NOT NULL,
+  rate_snapshot_json         TEXT NOT NULL CHECK (json_valid(rate_snapshot_json) = 1),
+  input_tokens               INTEGER NOT NULL CHECK (input_tokens >= 0),
+  output_tokens              INTEGER NOT NULL CHECK (output_tokens >= 0),
+  cache_read_input_tokens    INTEGER NOT NULL CHECK (cache_read_input_tokens >= 0),
+  cache_write_input_tokens   INTEGER NOT NULL CHECK (cache_write_input_tokens >= 0),
+  total_usd                  REAL NOT NULL CHECK (total_usd >= 0),
+  canonical_json             TEXT NOT NULL CHECK (json_valid(canonical_json) = 1),
+  receipt_digest             TEXT NOT NULL UNIQUE,
+  created_at                 TEXT NOT NULL CHECK (julianday(created_at) IS NOT NULL),
+  CHECK (cache_read_input_tokens + cache_write_input_tokens <= input_tokens)
+);
+
+CREATE INDEX invocation_cost_receipts_run_idx
+  ON invocation_cost_receipts(run_id, created_at);
+CREATE INDEX invocation_cost_receipts_attempt_idx
+  ON invocation_cost_receipts(attempt_id, invocation_id);
+
+-- Runtime-v1 invocation creation is prepare-only. A raw writer must not bypass
+-- the immutable snapshot and usage completeness barriers by inserting a
+-- terminal row directly, nor may it splice identities from unrelated runs,
+-- nodes, and attempts.
+CREATE TRIGGER provider_invocations_contract_insert
+BEFORE INSERT ON provider_invocations
+WHEN
+  NEW.status <> 'PREPARED' OR
+  NEW.provider_request_id IS NOT NULL OR NEW.provider_session_id IS NOT NULL OR
+  NEW.provider_process_id IS NOT NULL OR NEW.provider_process_ref IS NOT NULL OR
+  NEW.observed_provider IS NOT NULL OR NEW.observed_model IS NOT NULL OR
+  NEW.result_status IS NOT NULL OR NEW.result_digest IS NOT NULL OR
+  NEW.result_artifact_ref IS NOT NULL OR NEW.started_at IS NOT NULL OR
+  NEW.completed_at IS NOT NULL OR
+  NOT EXISTS (
+    SELECT 1
+    FROM node_attempts AS attempt
+    JOIN node_runs AS node ON node.id = attempt.node_run_id
+    WHERE attempt.id = NEW.attempt_id
+      AND node.id = NEW.node_run_id
+      AND node.run_id = NEW.run_id
+  )
+BEGIN
+  SELECT RAISE(ABORT, 'invalid provider invocation prepare contract');
+END;
+
+CREATE TRIGGER usage_observations_contract_insert
+BEFORE INSERT ON usage_observations
+WHEN
+  json_extract(NEW.canonical_json, '$.schemaVersion') IS NOT 'beaver.usage-observation/v1' OR
+  json_extract(NEW.canonical_json, '$.identity.usageObservationId') IS NOT NEW.id OR
+  json_extract(NEW.canonical_json, '$.identity.invocationId') IS NOT NEW.invocation_id OR
+  json_extract(NEW.canonical_json, '$.identity.runId') IS NOT NEW.run_id OR
+  json_extract(NEW.canonical_json, '$.identity.nodeRunId') IS NOT NEW.node_run_id OR
+  json_extract(NEW.canonical_json, '$.identity.attemptId') IS NOT NEW.attempt_id OR
+  json_extract(NEW.canonical_json, '$.identity.providerRequestId') IS NOT NEW.provider_request_id OR
+  json_extract(NEW.canonical_json, '$.provider.observedProvider') IS NOT NEW.observed_provider OR
+  json_extract(NEW.canonical_json, '$.provider.observedModel') IS NOT NEW.observed_model OR
+  json_extract(NEW.canonical_json, '$.result.invocationStatus') IS NOT NEW.invocation_status OR
+  json_extract(NEW.canonical_json, '$.result.providerResultStatus') IS NOT NEW.provider_result_status OR
+  json_extract(NEW.canonical_json, '$.result.resultDigest') IS NOT NEW.result_digest OR
+  json_extract(NEW.canonical_json, '$.result.resultArtifactRef') IS NOT NEW.result_artifact_ref OR
+  json_extract(NEW.canonical_json, '$.usage.authority') IS NOT NEW.authority OR
+  json_extract(NEW.canonical_json, '$.collectionMethod') IS NOT NEW.collection_method OR
+  json_extract(NEW.canonical_json, '$.usage.source.sourceId') IS NOT NEW.source_id OR
+  json_extract(NEW.canonical_json, '$.usage.source.sourceVersion') IS NOT NEW.source_version OR
+  json_extract(NEW.canonical_json, '$.usage.tokens.inputTokens') IS NOT NEW.input_tokens OR
+  json_extract(NEW.canonical_json, '$.usage.tokens.outputTokens') IS NOT NEW.output_tokens OR
+  json_extract(NEW.canonical_json, '$.usage.tokens.cacheReadInputTokens') IS NOT NEW.cache_read_input_tokens OR
+  json_extract(NEW.canonical_json, '$.usage.tokens.cacheWriteInputTokens') IS NOT NEW.cache_write_input_tokens OR
+  json_extract(NEW.canonical_json, '$.observedAt') IS NOT NEW.observed_at OR
+  (NEW.authority = 'unavailable') IS NOT
+    (json_extract(NEW.canonical_json, '$.costReceiptId') IS NULL) OR
+  NOT EXISTS (
+    SELECT 1
+    FROM provider_invocations AS invocation
+    WHERE invocation.id = NEW.invocation_id
+      AND invocation.run_id = NEW.run_id
+      AND invocation.node_run_id = NEW.node_run_id
+      AND invocation.attempt_id = NEW.attempt_id
+      AND invocation.status = 'RUNNING'
+      AND invocation.started_at IS NOT NULL
+      AND julianday(NEW.observed_at) >= julianday(invocation.started_at)
+      AND (invocation.provider_request_id IS NULL OR
+           invocation.provider_request_id IS NEW.provider_request_id)
+      AND (
+        NEW.collection_method <> 'provider-request-query' OR
+        (invocation.provider_request_id IS NOT NULL AND
+         invocation.provider_request_id IS NEW.provider_request_id)
+      )
+  )
+BEGIN
+  SELECT RAISE(ABORT, 'invalid usage observation contract');
+END;
+
+CREATE TRIGGER invocation_cost_receipts_contract_insert
+BEFORE INSERT ON invocation_cost_receipts
+WHEN
+  json_extract(NEW.canonical_json, '$.schemaVersion') IS NOT 'beaver.invocation-cost-receipt/v1' OR
+  json_extract(NEW.canonical_json, '$.identity.costReceiptId') IS NOT NEW.id OR
+  json_extract(NEW.canonical_json, '$.identity.usageObservationId') IS NOT NEW.usage_observation_id OR
+  json_extract(NEW.canonical_json, '$.identity.invocationId') IS NOT NEW.invocation_id OR
+  json_extract(NEW.canonical_json, '$.identity.runId') IS NOT NEW.run_id OR
+  json_extract(NEW.canonical_json, '$.identity.nodeRunId') IS NOT NEW.node_run_id OR
+  json_extract(NEW.canonical_json, '$.identity.attemptId') IS NOT NEW.attempt_id OR
+  json_extract(NEW.canonical_json, '$.tokens.inputTokens') IS NOT NEW.input_tokens OR
+  json_extract(NEW.canonical_json, '$.tokens.outputTokens') IS NOT NEW.output_tokens OR
+  json_extract(NEW.canonical_json, '$.tokens.cacheReadInputTokens') IS NOT NEW.cache_read_input_tokens OR
+  json_extract(NEW.canonical_json, '$.tokens.cacheWriteInputTokens') IS NOT NEW.cache_write_input_tokens OR
+  json_extract(NEW.canonical_json, '$.rate.snapshotHash') IS NOT NEW.rate_snapshot_hash OR
+  json_extract(NEW.canonical_json, '$.rate.manifest.schemaVersion') IS NOT 'beaver.usd-rate/v1' OR
+  json_extract(NEW.canonical_json, '$.rate.manifest.currency') IS NOT 'USD' OR
+  json_extract(NEW.canonical_json, '$.rate.manifest.kind') IS NOT NEW.rate_kind OR
+  json_extract(NEW.canonical_json, '$.rate.manifest.source') IS NOT NEW.rate_source OR
+  json_extract(NEW.canonical_json, '$.rate.manifest.version') IS NOT NEW.rate_version OR
+  json_extract(NEW.canonical_json, '$.rate.manifest.effectiveAt') IS NOT NEW.rate_effective_at OR
+  json(NEW.rate_snapshot_json) IS NOT
+    json(json_extract(NEW.canonical_json, '$.rate.manifest')) OR
+  json_extract(NEW.canonical_json, '$.totalUsd') IS NOT NEW.total_usd OR
+  json_extract(NEW.canonical_json, '$.createdAt') IS NOT NEW.created_at OR
+  (
+    NEW.rate_kind = 'provider-reported' AND
+    NEW.total_usd IS NOT
+      json_extract(NEW.rate_snapshot_json, '$.reportedUsd')
+  ) OR
+  (
+    NEW.rate_kind = 'token-rate' AND
+    NEW.total_usd IS NOT round((
+      (NEW.input_tokens - NEW.cache_read_input_tokens - NEW.cache_write_input_tokens) *
+        json_extract(NEW.rate_snapshot_json, '$.inputUsdPerMillion') +
+      NEW.output_tokens *
+        json_extract(NEW.rate_snapshot_json, '$.outputUsdPerMillion') +
+      NEW.cache_read_input_tokens *
+        json_extract(NEW.rate_snapshot_json, '$.cacheReadUsdPerMillion') +
+      NEW.cache_write_input_tokens *
+        json_extract(NEW.rate_snapshot_json, '$.cacheWriteUsdPerMillion')
+    ) / 1000000.0, 12)
+  ) OR
+  NOT EXISTS (
+    SELECT 1
+    FROM usage_observations AS usage
+    WHERE usage.id = NEW.usage_observation_id
+      AND usage.invocation_id = NEW.invocation_id
+      AND usage.run_id = NEW.run_id
+      AND usage.node_run_id = NEW.node_run_id
+      AND usage.attempt_id = NEW.attempt_id
+      AND usage.authority <> 'unavailable'
+      AND usage.observation_digest =
+          json_extract(NEW.canonical_json, '$.usageObservationDigest')
+      AND usage.input_tokens = NEW.input_tokens
+      AND usage.output_tokens = NEW.output_tokens
+      AND usage.cache_read_input_tokens = NEW.cache_read_input_tokens
+      AND usage.cache_write_input_tokens = NEW.cache_write_input_tokens
+      AND julianday(NEW.rate_effective_at) <= julianday(usage.observed_at)
+      AND json_extract(usage.canonical_json, '$.costReceiptId') = NEW.id
+  )
+BEGIN
+  SELECT RAISE(ABORT, 'invalid invocation cost receipt contract');
+END;
+
+-- The terminal CAS is the transaction's completeness barrier: a usage row
+-- and its conditional numeric receipt must already exist and match NEW.
+CREATE TRIGGER provider_invocations_terminal_usage_contract
+BEFORE UPDATE ON provider_invocations
+WHEN
+  NEW.status IN ('SUCCEEDED', 'FAILED', 'CANCELLED', 'UNCERTAIN') AND
+  NOT EXISTS (
+    SELECT 1
+    FROM usage_observations AS usage
+    WHERE usage.invocation_id = NEW.id
+      AND usage.run_id = NEW.run_id
+      AND usage.node_run_id = NEW.node_run_id
+      AND usage.attempt_id = NEW.attempt_id
+      AND usage.provider_request_id IS NEW.provider_request_id
+      AND usage.observed_provider IS NEW.observed_provider
+      AND usage.observed_model IS NEW.observed_model
+      AND usage.invocation_status = NEW.status
+      AND usage.provider_result_status IS NEW.result_status
+      AND usage.result_digest IS NEW.result_digest
+      AND usage.result_artifact_ref IS NEW.result_artifact_ref
+      AND usage.observed_at IS NEW.completed_at
+      AND (
+        (usage.authority = 'unavailable' AND NOT EXISTS (
+          SELECT 1 FROM invocation_cost_receipts AS cost
+          WHERE cost.invocation_id = NEW.id
+        )) OR
+        (usage.authority <> 'unavailable' AND EXISTS (
+          SELECT 1 FROM invocation_cost_receipts AS cost
+          WHERE cost.invocation_id = NEW.id
+            AND cost.usage_observation_id = usage.id
+        ))
+      )
+  )
+BEGIN
+  SELECT RAISE(ABORT, 'terminal provider invocation requires exact usage/cost provenance');
+END;
+
+CREATE TRIGGER provider_invocations_completion_immutable
+BEFORE UPDATE ON provider_invocations
+WHEN
+  (OLD.provider_request_id IS NOT NULL AND
+   NEW.provider_request_id IS NOT OLD.provider_request_id) OR
+  (
+    OLD.status IN ('SUCCEEDED', 'FAILED', 'CANCELLED', 'UNCERTAIN') AND (
+      NEW.status IS NOT OLD.status OR
+      NEW.observed_provider IS NOT OLD.observed_provider OR
+      NEW.observed_model IS NOT OLD.observed_model OR
+      NEW.result_status IS NOT OLD.result_status OR
+      NEW.result_digest IS NOT OLD.result_digest OR
+      NEW.result_artifact_ref IS NOT OLD.result_artifact_ref OR
+      NEW.completed_at IS NOT OLD.completed_at
+    )
+  )
+BEGIN
+  SELECT RAISE(ABORT, 'provider invocation completion is immutable');
+END;
+
+CREATE TRIGGER usage_observations_immutable_update BEFORE UPDATE ON usage_observations
+BEGIN SELECT RAISE(ABORT, 'usage observations are immutable'); END;
+CREATE TRIGGER usage_observations_immutable_delete BEFORE DELETE ON usage_observations
+BEGIN SELECT RAISE(ABORT, 'usage observations are immutable'); END;
+CREATE TRIGGER invocation_cost_receipts_immutable_update BEFORE UPDATE ON invocation_cost_receipts
+BEGIN SELECT RAISE(ABORT, 'invocation cost receipts are immutable'); END;
+CREATE TRIGGER invocation_cost_receipts_immutable_delete BEFORE DELETE ON invocation_cost_receipts
+BEGIN SELECT RAISE(ABORT, 'invocation cost receipts are immutable'); END;
 
 CREATE TRIGGER artifact_provenance_contract_insert
 BEFORE INSERT ON artifact_provenance

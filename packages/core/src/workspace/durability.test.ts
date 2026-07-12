@@ -65,6 +65,7 @@ describe('durability', () => {
       '006_cost_task_attribution',
       '007_remove_budget_columns',
       '008_workflow_runtime',
+      '009_evidence_provenance',
     ]);
     expect(second.applied).toEqual([]);
     expect(second.skipped).toEqual([
@@ -76,6 +77,7 @@ describe('durability', () => {
       '006_cost_task_attribution',
       '007_remove_budget_columns',
       '008_workflow_runtime',
+      '009_evidence_provenance',
     ]);
   });
 

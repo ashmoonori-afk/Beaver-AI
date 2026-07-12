@@ -16,6 +16,7 @@ import {
   type AttemptLease,
   type RunLease,
 } from '../runtime/lease.js';
+import { completeProviderInvocationUsage } from '../runtime/usage.js';
 import { canonicalJson, sha256Id } from '../workflow/canonical-json.js';
 import type { CompiledWorkflowIRV1, WorkflowProofObligation } from '../workflow/schema.js';
 import { closeDb, openDb, type Db } from '../workspace/db.js';
@@ -276,14 +277,26 @@ function makeFixture(options: FixtureOptions = {}): LedgerFixture {
     providerRequestId: 'provider-request-1',
   });
   const transcriptHash = digest('evaluator-transcript');
-  db.prepare(
-    `UPDATE provider_invocations
-     SET status = 'SUCCEEDED', observed_provider = 'anthropic',
-         observed_model = 'claude-frontier-20260713', result_status = 'success',
-         result_digest = ?, result_artifact_ref = 'evaluator-transcript',
-         completed_at = ?
-     WHERE id = ?`,
-  ).run(transcriptHash, T3, prepared.invocationId);
+  completeProviderInvocationUsage(db, {
+    lease,
+    invocationId: prepared.invocationId,
+    now: T3,
+    providerRequestId: 'provider-request-1',
+    observedProvider: 'anthropic',
+    observedModel: 'claude-frontier-20260713',
+    terminalStatus: 'SUCCEEDED',
+    providerResultStatus: 'success',
+    resultDigest: transcriptHash,
+    resultArtifactRef: 'evaluator-transcript',
+    collectionMethod: 'inline-response',
+    usage: {
+      authority: 'unavailable',
+      source: { sourceId: 'evidence-fixture', sourceVersion: '1' },
+      tokens: null,
+    },
+    rate: null,
+    observedAt: T3,
+  });
 
   const snapshot = db
     .prepare(
@@ -863,15 +876,26 @@ describe('EvidenceBundle durable completion ledger', () => {
       now: T2,
       providerRequestId: 'provider-request-2',
     });
-    invocationFixture.db
-      .prepare(
-        `UPDATE provider_invocations
-         SET status='SUCCEEDED', observed_provider='anthropic',
-             observed_model='claude-frontier-20260713', result_status='success',
-             result_digest=?, result_artifact_ref='extra-transcript', completed_at=?
-         WHERE id=?`,
-      )
-      .run(digest('extra-transcript'), T3, extra.invocationId);
+    completeProviderInvocationUsage(invocationFixture.db, {
+      lease: invocationFixture.lease,
+      invocationId: extra.invocationId,
+      now: T3,
+      providerRequestId: 'provider-request-2',
+      observedProvider: 'anthropic',
+      observedModel: 'claude-frontier-20260713',
+      terminalStatus: 'SUCCEEDED',
+      providerResultStatus: 'success',
+      resultDigest: digest('extra-transcript'),
+      resultArtifactRef: 'extra-transcript',
+      collectionMethod: 'inline-response',
+      usage: {
+        authority: 'unavailable',
+        source: { sourceId: 'evidence-fixture', sourceVersion: '1' },
+        tokens: null,
+      },
+      rate: null,
+      observedAt: T3,
+    });
     expect(() =>
       commitAttemptEvidence(invocationFixture.db, {
         lease: invocationFixture.lease,
