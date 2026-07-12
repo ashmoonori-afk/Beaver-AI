@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   closeDb,
+  getRun,
   insertProject,
   insertRun,
   openDb,
@@ -154,5 +155,113 @@ describe('runRun', () => {
     const all = errSpy.mock.calls.map((c) => String(c[0])).join('');
     expect(all).toMatch(/already in progress/);
     errSpy.mockRestore();
+  });
+
+  it.each(['PENDING', 'RUNNING', 'PAUSED', 'WAITING_APPROVAL', 'CANCEL_REQUESTED', 'UNCERTAIN'])(
+    'blocks a new run while a durable run is %s',
+    async (status) => {
+      const dbPath = process.env['BEAVER_DB']!;
+      const db = openDb({ path: dbPath });
+      runMigrations(db);
+      const projId = projectIdForRoot(tmpDir);
+      insertProject(db, {
+        id: projId,
+        name: path.basename(tmpDir),
+        root_path: tmpDir,
+        created_at: new Date().toISOString(),
+      });
+      insertRun(db, {
+        id: 'r-durable-active',
+        project_id: projId,
+        goal: 'g',
+        status,
+        started_at: new Date().toISOString(),
+      });
+      closeDb(db);
+
+      const error = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+      await expect(runRun(['another goal'])).resolves.toBe(1);
+      expect(beaverMock.run).not.toHaveBeenCalled();
+      error.mockRestore();
+    },
+  );
+
+  it('rejects --replace-active without changing the existing run', async () => {
+    const dbPath = process.env['BEAVER_DB']!;
+    const db = openDb({ path: dbPath });
+    runMigrations(db);
+    const projId = projectIdForRoot(tmpDir);
+    insertProject(db, {
+      id: projId,
+      name: path.basename(tmpDir),
+      root_path: tmpDir,
+      created_at: new Date().toISOString(),
+    });
+    insertRun(db, {
+      id: 'r-active',
+      project_id: projId,
+      goal: 'g',
+      status: 'RUNNING',
+      started_at: new Date().toISOString(),
+    });
+    closeDb(db);
+
+    const error = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    await expect(runRun(['--replace-active', 'another goal'])).resolves.toBe(2);
+    const observer = openDb({ path: dbPath });
+    expect(getRun(observer, 'r-active')?.status).toBe('RUNNING');
+    closeDb(observer);
+    expect(beaverMock.run).not.toHaveBeenCalled();
+    expect(error.mock.calls.map((call) => String(call[0])).join('')).toContain(
+      'RUN_REPLACE_ACTIVE_UNSUPPORTED',
+    );
+    error.mockRestore();
+  });
+
+  it('SIGINT only aborts the provider signal and does not write a terminal run state', async () => {
+    const dbPath = process.env['BEAVER_DB']!;
+    beaverMock.run.mockImplementation(
+      (request: { signal: AbortSignal }) =>
+        new Promise((_resolve, reject) => {
+          const db = openDb({ path: dbPath });
+          runMigrations(db);
+          const projId = projectIdForRoot(tmpDir);
+          insertProject(db, {
+            id: projId,
+            name: path.basename(tmpDir),
+            root_path: tmpDir,
+            created_at: new Date().toISOString(),
+          });
+          insertRun(db, {
+            id: 'r-created-by-provider',
+            project_id: projId,
+            goal: 'g',
+            status: 'RUNNING',
+            started_at: new Date().toISOString(),
+          });
+          closeDb(db);
+          request.signal.addEventListener('abort', () => reject(new Error('provider aborted')), {
+            once: true,
+          });
+        }),
+    );
+    const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    const error = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const listenersBefore = new Set(process.listeners('SIGINT'));
+    const result = runRun(['--auto-approve', '--approve-model-routes', 'goal']);
+    await vi.waitFor(() => expect(beaverMock.run).toHaveBeenCalledTimes(1));
+    const handler = process.listeners('SIGINT').find((listener) => !listenersBefore.has(listener));
+    expect(handler).toBeDefined();
+    (handler as () => void)();
+
+    await expect(result).resolves.toBe(130);
+    const observer = openDb({ path: dbPath });
+    expect(getRun(observer, 'r-created-by-provider')?.status).toBe('RUNNING');
+    closeDb(observer);
+    expect(error.mock.calls.map((call) => String(call[0])).join('')).toContain(
+      'CLI did not write a terminal state',
+    );
+    output.mockRestore();
+    error.mockRestore();
   });
 });

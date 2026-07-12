@@ -9,7 +9,6 @@ import {
   listRunsByProject,
   openDb,
   projectIdForRoot,
-  updateRunStatus,
   type AgentEvent,
   type ModelRouteSelector,
 } from '@beaver-ai/core';
@@ -18,7 +17,14 @@ import { color } from '../render/colors.js';
 import { runCheckpointLoop } from '../terminal/checkpoint-loop.js';
 import { printerr, println, resolveDbPath } from './_shared.js';
 
-const ACTIVE = new Set(['RUNNING', 'PAUSED']);
+const ACTIVE = new Set([
+  'PENDING',
+  'RUNNING',
+  'PAUSED',
+  'WAITING_APPROVAL',
+  'CANCEL_REQUESTED',
+  'UNCERTAIN',
+]);
 
 function activeRunId(rootPath: string): string | null {
   const db = openDb({ path: resolveDbPath() });
@@ -27,15 +33,6 @@ function activeRunId(rootPath: string): string | null {
     return rows.find((r) => ACTIVE.has(r.status))?.id ?? null;
   } catch {
     return null;
-  } finally {
-    closeDb(db);
-  }
-}
-
-function abortRun(runId: string): void {
-  const db = openDb({ path: resolveDbPath() });
-  try {
-    updateRunStatus(db, runId, 'ABORTED');
   } finally {
     closeDb(db);
   }
@@ -55,7 +52,7 @@ export async function runRun(argv: string[]): Promise<number> {
   const cmd = new Command('run')
     .description('start a new run')
     .argument('<goal...>', 'natural-language goal (multi-word OK)')
-    .option('--replace-active', 'abort an existing active run before starting')
+    .option('--replace-active', 'disabled: durable cancellation must complete before a new run')
     .option('--provider <provider>', 'run-wide provider override (claude-code or codex)')
     .option('--model <model>', 'run-wide exact model override')
     .option('--profile <profile-id>', 'run-wide model profile override')
@@ -102,6 +99,14 @@ export async function runRun(argv: string[]): Promise<number> {
     printerr(color.error('run: --profile cannot be combined with --provider or --model'));
     return 2;
   }
+  if (opts.replaceActive === true) {
+    printerr(
+      color.error(
+        'run: RUN_REPLACE_ACTIVE_UNSUPPORTED: use beaver abort and wait for durable cancellation recovery; no run was changed',
+      ),
+    );
+    return 2;
+  }
   const route: ModelRouteSelector | undefined =
     opts.profile !== undefined
       ? { profileId: opts.profile }
@@ -116,17 +121,12 @@ export async function runRun(argv: string[]): Promise<number> {
   println(color.dim(`run: goal = ${goal}`));
   const active = activeRunId(cwd);
   if (active) {
-    if (opts.replaceActive) {
-      abortRun(active);
-      println(color.warn(`run: aborted previous active run ${active}`));
-    } else {
-      printerr(
-        color.error(
-          `run: run already in progress (id=${active}); use 'beaver resume ${active}' or 'beaver abort ${active}'`,
-        ),
-      );
-      return 1;
-    }
+    printerr(
+      color.error(
+        `run: run already in progress (id=${active}); use 'beaver abort ${active}' and wait for durable cancellation recovery`,
+      ),
+    );
+    return 1;
   }
   if (!process.stdin.isTTY && (!autoApprove || !approveModelRoutes)) {
     printerr(
@@ -140,7 +140,6 @@ export async function runRun(argv: string[]): Promise<number> {
   const dbPath = resolveDbPath();
   const checkpointSessions: Array<{ abort: AbortController; promise: Promise<void> }> = [];
   const runAbort = new AbortController();
-  let currentRunId: string | null = null;
   let interrupted = false;
   const beaver = new Beaver({
     rootPath: cwd,
@@ -149,7 +148,6 @@ export async function runRun(argv: string[]): Promise<number> {
     autoApproveModelRoutes: approveModelRoutes,
     alwaysAccept: opts.alwaysAccept === true,
     onRunCreated: ({ runId, provider }) => {
-      currentRunId = runId;
       println(color.dim(`run: ${runId} · provider: ${provider}`));
       if (autoApprove && approveModelRoutes) return;
       checkpointSessions.at(-1)?.abort.abort();
@@ -174,15 +172,11 @@ export async function runRun(argv: string[]): Promise<number> {
     interrupted = true;
     runAbort.abort();
     checkpointSessions.at(-1)?.abort.abort();
-    if (currentRunId) {
-      try {
-        abortRun(currentRunId);
-      } catch {
-        // The orchestrator may be closing the ledger concurrently; its signal
-        // path still records ABORTED when the provider returns.
-      }
-    }
-    printerr(color.warn('run: interrupt received; aborting active provider and checkpoint waits'));
+    printerr(
+      color.warn(
+        'run: interrupt received; provider abort requested and checkpoint waits closed; CLI did not write a terminal state',
+      ),
+    );
   };
   process.once('SIGINT', onSigint);
   try {
