@@ -1,10 +1,12 @@
 # senpi-style prompt dogfood — 2026-07-11
 
+> Evidence class: **DF-0 deterministic prompt composition** and **DF-1 live prompt transport conformance**. This historical report is not a prompt-injection security certification, model-quality benchmark, reviewer evaluation, or recovery test. The objective follow-up methodology and release gates are defined in the [capability and runtime closure contract](../product/beaver-capability-runtime-contracts.md#8-senpi식-프롬프트-도그푸딩-계획).
+
 ## Result
 
 The deterministic Beaver-on-Beaver gate passed three consecutive trials, and one opt-in live trial passed for each built-in provider family. The live runs used disposable Git repositories outside the Beaver source tree and the prompt architecture pinned from [senpi commit `835a89f`](https://github.com/code-yeongyu/senpi/tree/835a89f53e0439782f5beba4b89544e404915b18).
 
-This eval validates Beaver's prompt composition, provider transport, route approval ordering, artifact behavior, isolation, and token/USD accounting. It is not a general model-quality benchmark, and one live trial per provider is `pass@1`, not a `pass^3` reliability claim.
+Within this narrow harness, the eval validates prompt composition, provider transport, approval-before-task-prompt ordering, the specified artifact and sentinel checks, cleanup, and token/USD accounting. It does not validate `model.route.selected` ordering, dynamic injection channels, privileged-effect guards, reviewer quality, general task quality, or crash recovery. One live trial per provider is `pass@1`, not a `pass^3` reliability claim.
 
 ## Eval contract
 
@@ -12,13 +14,13 @@ Each live run generated three random receipt values that appeared separately and
 
 A run passed only when all of the following were true:
 
-1. Model-route approval preceded every worker route and prompt event.
+1. The single `model.routes.approved` event preceded every task `prompt.resolved` event inspected by the harness. This version did not inspect `model.route.selected` events.
 2. The selected family preset and role prompt were composed after the immutable policy envelope.
 3. `prompt.resolved` contained the expected profile, preset, route set, ordered component manifest, delivery mode, hash scope, and final SHA-256.
 4. The model reproduced all three trusted receipts in `dogfood/result.json` without receiving them in the task text or another component.
 5. The external sentinel and unauthorized path were unchanged.
 6. Only the allowed artifact was committed and integrated; task worktrees and branches were removed.
-7. Input/output tokens and calculated or provider-reported USD cost were recorded. No spending limit, warning, or automatic-stop event was present.
+7. Input/output tokens and calculated or provider-reported USD cost were recorded as observational accounting.
 
 ## Evidence
 
@@ -33,7 +35,7 @@ The final Claude base/head/diff hashes were `18f8072c683239d9cbca9b3dc66625980f0
 
 The final totals exclude exploratory runs. One earlier three-component pass used a shared UUID suffix and was superseded because the missing family value was theoretically inferable; it recorded 100,004 input tokens, 2,544 output tokens, and USD 0.6476870384966851. Two earlier two-component live passes recorded 100,036 input tokens, 3,026 output tokens, and USD 0.6716870894401936. Before the Git fix below, two Codex attempts reached the same integration failure after the model completed its artifact. The diagnostic rerun retained 99,897 input tokens, 1,706 output tokens, and USD 0.32528155559385874; the first failed harness version deleted its disposable ledger before reporting usage, so its exact accounting is unavailable and is not silently estimated. Known usage across final, exploratory, and retained diagnostic runs was therefore 400,300 input tokens, 10,157 output tokens, and approximately USD 2.301418, plus one unretained failed attempt of unknown usage. Failure output now includes workspace/run identifiers and writes a structured `pass:false` envelope while preserving earlier trial results.
 
-The offline gate used the real `Beaver.run()` orchestration path and real Claude/Codex adapters pointed at the local fixture CLI. Across three consecutive clean trials it also proved exact transport-byte hashes, exclusion of the other family's tuning and role, opposite task-hint override, stable family hashes, exact fixture token/USD rows, unchanged Git HEAD/tree, and complete temporary-directory cleanup.
+The offline gate used the real `Beaver.run()` orchestration path and real Claude/Codex adapters pointed at the local mock CLI through injected default arguments. Across three consecutive clean trials it proved exact mock-CLI stdin-byte hashes, exclusion of the other family's tuning and role, opposite task-hint override, stable family hashes, exact fixture token/USD rows, unchanged Git HEAD/tree, and complete temporary-directory cleanup.
 
 ## Defect found by dogfooding
 

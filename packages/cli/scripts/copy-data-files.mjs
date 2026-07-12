@@ -39,6 +39,9 @@ const COPIES = [
   // v0.2 PRD prompts (prd-author.md + ralph-prompt.md).
   ['packages/core/src/prd/prompts', 'prd-prompts'],
 
+  // Objective eval target — source and bundled CLI both execute this plain JS fixture.
+  ['packages/beaver-ai/evals/targets', 'eval-targets'],
+
   // Self-contained terminal launchers included in release archives.
   ['packages/cli/assets/beaver', 'beaver'],
   ['packages/cli/assets/beaver.cmd', 'beaver.cmd'],

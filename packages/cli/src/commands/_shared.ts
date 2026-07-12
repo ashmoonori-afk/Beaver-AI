@@ -5,7 +5,9 @@
 // - println / printerr: the *only* place handlers are allowed to write to
 //   stdout/stderr, per the ui-policy "renderer is the only writer" rule.
 
+import fs from 'node:fs';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
 import { closeDb, openDb, runMigrations, type Db } from '@beaver-ai/core';
 
@@ -38,5 +40,27 @@ export async function withDb<T>(
     return await fn(db);
   } finally {
     closeDb(db);
+  }
+}
+
+/**
+ * Open an existing ledger for projection-only commands.
+ *
+ * This deliberately bypasses `openDb`: that helper enables WAL and may create
+ * a database. An observer must neither initialize nor migrate runtime state.
+ */
+export async function withReadonlyDb<T>(fn: (db: Db) => Promise<T> | T): Promise<T> {
+  const dbPath = resolveDbPath();
+  if (dbPath !== ':memory:' && !fs.existsSync(dbPath)) {
+    throw new Error(`ledger does not exist: ${dbPath}`);
+  }
+
+  const db = new DatabaseSync(dbPath, { readOnly: dbPath !== ':memory:' });
+  try {
+    db.exec('PRAGMA query_only = ON');
+    db.exec('PRAGMA busy_timeout = 5000');
+    return await fn(db);
+  } finally {
+    db.close();
   }
 }

@@ -16,7 +16,7 @@ import {
   DEFAULT_MODEL_PROMPT_PRESETS,
   PlanSchema,
   PromptPresetRegistry,
-  answerCheckpoint,
+  answer as answerCheckpoint,
   insertRate,
   listCostsByRun,
   listEventsByRun,

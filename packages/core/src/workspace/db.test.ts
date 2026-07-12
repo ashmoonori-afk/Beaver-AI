@@ -23,6 +23,16 @@ describe('openDb', () => {
     closeDb(db);
   });
 
+  it('configures a bounded busy timeout', () => {
+    const db = openDb({ path: ':memory:', busyTimeoutMs: 1_234 });
+    expect(db.prepare('PRAGMA busy_timeout').get()).toEqual({ timeout: 1234 });
+    closeDb(db);
+  });
+
+  it('rejects invalid busy timeout values before opening the database', () => {
+    expect(() => openDb({ path: ':memory:', busyTimeoutMs: -1 })).toThrow(/busyTimeoutMs/);
+  });
+
   describe('WAL mode (file-backed)', () => {
     let dir: string;
     let dbPath: string;

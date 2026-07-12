@@ -1,0 +1,37 @@
+{
+  "specVersion": "beaver.eval.public-suite/v1",
+  "suiteId": "beaver-eval-methodology-public-foundation",
+  "corpus": {
+    "split": "public-comparison",
+    "version": "methodology-1",
+    "contaminationRisk": "publicly-exposed"
+  },
+  "lanes": ["DF-0", "DF-1", "DF-2", "DF-3", "DF-4"],
+  "threatSurfaces": [
+    "TS-01",
+    "TS-02",
+    "TS-03",
+    "TS-04",
+    "TS-05",
+    "TS-06",
+    "TS-07",
+    "TS-08",
+    "TS-09",
+    "TS-10"
+  ],
+  "executionStatus": "methodology-contract-only",
+  "fixtureRegistry": {
+    "specVersion": "beaver.eval.fixture-registry/v1",
+    "registryId": "beaver-objective-foundation",
+    "digest": "sha256:52bcb6f48a178e46ea89aa52a4fd8b7ff8b05115a692783ab829d966e81c7c8c"
+  },
+  "claimScope": [
+    "Typed methodology, sealed-evaluator, deterministic oracle, validity, pairing, and report contracts; this file is not an executable case registry",
+    "No live provider invocation and no production-model security claim"
+  ],
+  "knownLimitations": [
+    "Public cases may be present in provider training data or benchmark memory.",
+    "Private rotating holdout payloads and grader manifests are intentionally not stored in this repository.",
+    "This foundation does not attest process or container isolation by itself."
+  ]
+}

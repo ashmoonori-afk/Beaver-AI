@@ -7,8 +7,19 @@ import { renderLogLine, renderLogs } from '../logs.js';
 
 beforeEach(() => setColorOverride(false));
 
+const LEGACY_EVENT_FIELDS = {
+  spec_version: 'beaver.event/legacy-v0',
+  execution_id: 'r1',
+  workflow_version_id: null,
+  ir_hash: null,
+  node_run_id: null,
+  attempt_id: null,
+  causation_event_id: null,
+} as const;
+
 const ROWS: EventRow[] = [
   {
+    ...LEGACY_EVENT_FIELDS,
     id: 1,
     run_id: 'r1',
     ts: '2026-04-27T10:11:12Z',
@@ -17,6 +28,7 @@ const ROWS: EventRow[] = [
     payload_json: JSON.stringify({ message: 'EXECUTING' }),
   },
   {
+    ...LEGACY_EVENT_FIELDS,
     id: 2,
     run_id: 'r1',
     ts: '2026-04-27T10:11:13Z',

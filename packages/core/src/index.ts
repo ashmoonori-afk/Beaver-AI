@@ -10,6 +10,13 @@ export * from './types/event.js';
 export * from './types/tool.js';
 export * from './types/provider.js';
 
+// events/ (typed durable workflow ledger)
+export * from './events/schema.js';
+export * from './events/append.js';
+export * from './events/follow.js';
+export * from './events/legacy.js';
+export * from './events/projection.js';
+
 // plan/
 export * from './plan/schema.js';
 export * from './plan/cycle.js';
@@ -19,6 +26,7 @@ export * from './models/schema.js';
 export * from './models/family.js';
 export * from './models/registry.js';
 export * from './models/defaults.js';
+export * from './models/certification.js';
 
 // routing/ (explicit > task > role > default)
 export * from './routing/router.js';
@@ -39,6 +47,7 @@ export * from './cost/metered-adapter.js';
 export * from './agent-runtime/schema.js';
 export * from './agent-runtime/lifecycle.js';
 export * from './agent-runtime/worktree.js';
+export * from './agent-runtime/workspace-manager.js';
 
 // agent-baseline/
 export * from './agent-baseline/render.js';
@@ -105,6 +114,7 @@ export * from './wiki/checkpoint-hook.js';
 // workspace/ (SQLite ledger)
 export * from './workspace/db.js';
 export * from './workspace/migrate.js';
+export * from './workspace/transaction.js';
 export * from './workspace/project-id.js';
 export * from './workspace/task-id.js';
 export * from './workspace/dao/projects.js';
@@ -112,14 +122,69 @@ export * from './workspace/dao/runs.js';
 export * from './workspace/dao/plans.js';
 export * from './workspace/dao/tasks.js';
 export * from './workspace/dao/agents.js';
-export * from './workspace/dao/events.js';
-export * from './workspace/dao/checkpoints.js';
+export {
+  EventRowSchema,
+  insertEvent,
+  getEvent,
+  listEventsByRun,
+  listEventsSince,
+  listEventsByType,
+} from './workspace/dao/events.js';
+export type { EventRow, InsertEventInput } from './workspace/dao/events.js';
+export {
+  CheckpointRowSchema,
+  getCheckpoint,
+  listPendingCheckpoints,
+  getCheckpointByOwnerGeneration,
+  nextCheckpointGeneration,
+} from './workspace/dao/checkpoints.js';
+export type { CheckpointRow } from './workspace/dao/checkpoints.js';
 export * from './workspace/dao/costs.js';
 export * from './workspace/dao/rate_table.js';
 export * from './workspace/dao/prd_runs.js';
 export * from './workspace/dao/prd_tasks.js';
 export * from './workspace/dao/log_lines.js';
 export * from './workspace/dao/cost_ticks.js';
+export * from './workspace/dao/workflow-definitions.js';
+export * from './workspace/dao/workflow-versions.js';
+
+// workflow/ — pure v1 compiler, immutable persistence, and legacy source adapters
+export * from './workflow/schema.js';
+export * from './workflow/canonical-json.js';
+export * from './workflow/errors.js';
+export * from './workflow/compiler.js';
+export * from './workflow/persist.js';
+export * from './workflow/adapters/common.js';
+export * from './workflow/adapters/plan.js';
+export * from './workflow/adapters/prd.js';
+
+// runtime/ — durable scheduler ownership and stale-writer fencing
+export * from './runtime/errors.js';
+export * from './runtime/lease.js';
+export * from './runtime/invocation.js';
+export * from './runtime/guard-effects.js';
+export * from './runtime/usage.js';
+export * from './runtime/hook-attestation.js';
+
+// scheduler/ — pinned graph execution, recovery, coordination, and fork lineage
+export * from './scheduler/durable-scheduler.js';
+export * from './scheduler/coordinator.js';
+export * from './scheduler/recovery.js';
+export * from './scheduler/fork.js';
+export * from './workflow/executors/registry.js';
+
+// inspection/ — canonical, redacted read-only projection
+export * from './inspection/projection.js';
+
+// verification/ — immutable proof bundles and durable success gates
+export * from './verification/evidence-bundle.js';
+export * from './verification/evidence-ledger.js';
+export * from './verification/runner.js';
+
+// prompts/v1 — serializable Senpi-inspired registry and fail-closed resolver
+export * from './prompts/v1/registry.js';
+export * from './prompts/v1/composer.js';
+export * from './prompts/v1/defaults.js';
 
 // prd/ (v0.2 — author + render + freeze + parse + dispatcher + reviewer)
 export * from './prd/render.js';

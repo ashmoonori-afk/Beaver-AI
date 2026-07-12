@@ -66,7 +66,7 @@ describe('@beaver-ai/core barrel', () => {
     expect(typeof core.insertTask).toBe('function');
     expect(typeof core.insertAgent).toBe('function');
     expect(typeof core.insertEvent).toBe('function');
-    expect(typeof core.insertCheckpoint).toBe('function');
+    expect(typeof core.post).toBe('function');
     expect(typeof core.insertCost).toBe('function');
     expect(typeof core.insertRate).toBe('function');
   });
@@ -80,6 +80,10 @@ describe('@beaver-ai/core barrel', () => {
   it('does not expose a raw checkpoint status mutator that can reopen decisions', () => {
     const c = core as Record<string, unknown>;
     expect(c.updateCheckpointStatus).toBeUndefined();
+    expect(c.insertCheckpoint).toBeUndefined();
+    expect(c.answerCheckpoint).toBeUndefined();
+    expect(c.decideCheckpoint).toBeUndefined();
+    expect(c.insertWorkflowEventRow).toBeUndefined();
   });
 
   it('exposes both adapters, hook + shim install, and the audit', () => {
@@ -93,5 +97,53 @@ describe('@beaver-ai/core barrel', () => {
     // parseLine / toAgentEvent.
     expect(typeof core.claudeCodeParse.parseLine).toBe('function');
     expect(typeof core.codexParse.parseLine).toBe('function');
+  });
+
+  it('exposes the pure workflow compiler and Plan/PRD adapters', () => {
+    expect(typeof core.compileWorkflowV1).toBe('function');
+    expect(typeof core.compilePlanWorkflowV1).toBe('function');
+    expect(typeof core.compilePrdWorkflowV1).toBe('function');
+    expect(typeof core.persistCompiledWorkflowRun).toBe('function');
+  });
+
+  it('exposes durable lease and fencing primitives', () => {
+    expect(typeof core.claimRunLease).toBe('function');
+    expect(typeof core.claimAttemptLease).toBe('function');
+    expect(typeof core.commitAttemptCompletion).toBe('function');
+    expect(typeof core.prepareProviderInvocation).toBe('function');
+    expect(typeof core.commitProviderInvocationStart).toBe('function');
+    expect(core.RuntimeLeaseError).toBeDefined();
+  });
+
+  it('exposes guarded effects, fenced workspaces, and immutable evidence bundles', () => {
+    expect(core.GuardRegistry).toBeDefined();
+    expect(typeof core.issueCapabilityLease).toBe('function');
+    expect(typeof core.prepareEffect).toBe('function');
+    expect(typeof core.dispatchPreparedEffect).toBe('function');
+    expect(core.WorkspaceManager).toBeDefined();
+    expect(typeof core.createNodeWorkspaceGitAdapter).toBe('function');
+    expect(typeof core.createEvidenceBundle).toBe('function');
+    expect(typeof core.verifyEvidenceBundle).toBe('function');
+    expect(typeof core.assertEvidenceBundlePass).toBe('function');
+    expect(typeof core.recordArtifactProvenance).toBe('function');
+    expect(typeof core.commitAttemptEvidence).toBe('function');
+    expect(typeof core.resolveCommandPolicy).toBe('function');
+    expect(typeof core.runCommandObligation).toBe('function');
+  });
+
+  it('exposes the immutable prompt registry and resolver', () => {
+    expect(typeof core.compilePromptRegistry).toBe('function');
+    expect(typeof core.resolvePromptPreset).toBe('function');
+    expect(typeof core.composePromptBundle).toBe('function');
+    expect(typeof core.planPromptDelivery).toBe('function');
+    expect(typeof core.createDefaultPromptRegistryV1).toBe('function');
+    expect(core.PROMPT_RESOLVER_VERSION).toBe('beaver.prompt-resolver/v1');
+  });
+
+  it('exposes evidence-bound model eligibility and approval', () => {
+    expect(typeof core.createModelCatalogSnapshot).toBe('function');
+    expect(typeof core.evaluateModelEligibility).toBe('function');
+    expect(typeof core.validateModelAdvisorRecommendation).toBe('function');
+    expect(typeof core.approveModelRoute).toBe('function');
   });
 });

@@ -48,21 +48,23 @@ describe('events DAO', () => {
   it('payload_json defaults to null when omitted', () => {
     const row = insertEvent(db, baseInput);
     expect(row.payload_json).toBeNull();
+    expect(row.spec_version).toBe('beaver.event/legacy-v0');
+    expect(row.execution_id).toBe('r1');
   });
 
   it('getEvent returns null for unknown id', () => {
     expect(getEvent(db, 99999)).toBeNull();
   });
 
-  it('listEventsByRun returns rows in chronological order', () => {
+  it('listEventsByRun uses append-only id order, not caller timestamps', () => {
     insertEvent(db, { ...baseInput, ts: '2026-04-27T00:00:02Z' });
     insertEvent(db, { ...baseInput, ts: '2026-04-27T00:00:00Z' });
     insertEvent(db, { ...baseInput, ts: '2026-04-27T00:00:01Z' });
     const list = listEventsByRun(db, 'r1');
     expect(list.map((e) => e.ts)).toEqual([
+      '2026-04-27T00:00:02Z',
       '2026-04-27T00:00:00Z',
       '2026-04-27T00:00:01Z',
-      '2026-04-27T00:00:02Z',
     ]);
   });
 
