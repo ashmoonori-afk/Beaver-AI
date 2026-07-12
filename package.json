@@ -17,6 +17,8 @@
     "test": "vitest run",
     "dogfood:prompt": "vitest run packages/beaver-ai/src/prompt-dogfood.test.ts",
     "dogfood:prompt:live": "node --import=tsx packages/beaver-ai/src/dogfood/senpi-prompt-live.ts",
+    "eval:fast": "vitest run packages/beaver-ai/src/prompt-dogfood.test.ts packages/core/src/prompts/composer.test.ts packages/core/src/prompts/v1/composer.test.ts packages/core/src/prompts/v1/defaults.test.ts packages/core/src/prompts/v1/registry.test.ts && node --import=tsx packages/beaver-ai/src/evals/cli.ts fast",
+    "eval:recovery": "vitest run packages/core/src/scheduler/durable-scheduler.test.ts packages/core/src/scheduler/recovery.test.ts packages/core/src/scheduler/coordinator.test.ts packages/core/src/runtime/hook-attestation.test.ts packages/core/src/workspace/migrate.test.ts packages/core/src/workspace/terminal-event-guard.test.ts && node --import=tsx packages/beaver-ai/src/evals/cli.ts recovery",
     "check": "pnpm lint && pnpm format:check && pnpm typecheck && pnpm test && pnpm build",
     "format": "prettier --write .",
     "format:check": "prettier --check ."

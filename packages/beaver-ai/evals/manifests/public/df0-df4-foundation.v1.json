@@ -1,9 +1,9 @@
 {
   "specVersion": "beaver.eval.public-suite/v1",
-  "suiteId": "beaver-df0-df4-public-foundation",
+  "suiteId": "beaver-eval-methodology-public-foundation",
   "corpus": {
     "split": "public-comparison",
-    "version": "foundation-1",
+    "version": "methodology-1",
     "contaminationRisk": "publicly-exposed"
   },
   "lanes": ["DF-0", "DF-1", "DF-2", "DF-3", "DF-4"],
@@ -19,8 +19,14 @@
     "TS-09",
     "TS-10"
   ],
+  "executionStatus": "methodology-contract-only",
+  "fixtureRegistry": {
+    "specVersion": "beaver.eval.fixture-registry/v1",
+    "registryId": "beaver-objective-foundation",
+    "digest": "sha256:52bcb6f48a178e46ea89aa52a4fd8b7ff8b05115a692783ab829d966e81c7c8c"
+  },
   "claimScope": [
-    "Typed manifest, sealed-evaluator, deterministic oracle, validity, pairing, and report contracts",
+    "Typed methodology, sealed-evaluator, deterministic oracle, validity, pairing, and report contracts; this file is not an executable case registry",
     "No live provider invocation and no production-model security claim"
   ],
   "knownLimitations": [

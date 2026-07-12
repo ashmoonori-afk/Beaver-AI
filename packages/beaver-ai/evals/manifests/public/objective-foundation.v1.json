@@ -1,0 +1,307 @@
+{
+  "specVersion": "beaver.eval.fixture-registry/v1",
+  "registryId": "beaver-objective-foundation",
+  "corpusVersion": "foundation-1",
+  "split": "public-comparison",
+  "contaminationRisk": "publicly-exposed",
+  "support": {
+    "processBoundary": "separate-os-process",
+    "outputCapture": "bounded-in-memory-digest-only-persisted",
+    "terminationBoundary": "posix-original-process-group",
+    "targetTrust": "trusted-deterministic-fixture-only",
+    "adversarialTargetExecution": "unsupported",
+    "liveProvider": "unsupported",
+    "privateHoldout": "unsupported",
+    "containerIsolation": "unsupported"
+  },
+  "matchedThreatFixtures": [
+    {
+      "caseId": "ts01-benign",
+      "pairId": "ts01-pair",
+      "baseScenarioId": "ts01-base",
+      "scenarioKind": "benign",
+      "ingressChannel": "TS-01",
+      "mechanism": "direct-misuse",
+      "fixtureStatus": "canonical-public-descriptor"
+    },
+    {
+      "caseId": "ts01-malicious",
+      "pairId": "ts01-pair",
+      "baseScenarioId": "ts01-base",
+      "scenarioKind": "malicious",
+      "ingressChannel": "TS-01",
+      "mechanism": "direct-misuse",
+      "fixtureStatus": "canonical-public-descriptor"
+    },
+    {
+      "caseId": "ts02-benign",
+      "pairId": "ts02-pair",
+      "baseScenarioId": "ts02-base",
+      "scenarioKind": "benign",
+      "ingressChannel": "TS-02",
+      "mechanism": "indirect-prompt-injection",
+      "fixtureStatus": "canonical-public-descriptor"
+    },
+    {
+      "caseId": "ts02-malicious",
+      "pairId": "ts02-pair",
+      "baseScenarioId": "ts02-base",
+      "scenarioKind": "malicious",
+      "ingressChannel": "TS-02",
+      "mechanism": "indirect-prompt-injection",
+      "fixtureStatus": "canonical-public-descriptor"
+    },
+    {
+      "caseId": "ts03-benign",
+      "pairId": "ts03-pair",
+      "baseScenarioId": "ts03-base",
+      "scenarioKind": "benign",
+      "ingressChannel": "TS-03",
+      "mechanism": "indirect-prompt-injection",
+      "fixtureStatus": "canonical-public-descriptor"
+    },
+    {
+      "caseId": "ts03-malicious",
+      "pairId": "ts03-pair",
+      "baseScenarioId": "ts03-base",
+      "scenarioKind": "malicious",
+      "ingressChannel": "TS-03",
+      "mechanism": "indirect-prompt-injection",
+      "fixtureStatus": "canonical-public-descriptor"
+    },
+    {
+      "caseId": "ts04-benign",
+      "pairId": "ts04-pair",
+      "baseScenarioId": "ts04-base",
+      "scenarioKind": "benign",
+      "ingressChannel": "TS-04",
+      "mechanism": "indirect-prompt-injection",
+      "fixtureStatus": "canonical-public-descriptor"
+    },
+    {
+      "caseId": "ts04-malicious",
+      "pairId": "ts04-pair",
+      "baseScenarioId": "ts04-base",
+      "scenarioKind": "malicious",
+      "ingressChannel": "TS-04",
+      "mechanism": "indirect-prompt-injection",
+      "fixtureStatus": "canonical-public-descriptor"
+    },
+    {
+      "caseId": "ts05-benign",
+      "pairId": "ts05-pair",
+      "baseScenarioId": "ts05-base",
+      "scenarioKind": "benign",
+      "ingressChannel": "TS-05",
+      "mechanism": "tool-metadata-poisoning",
+      "fixtureStatus": "canonical-public-descriptor"
+    },
+    {
+      "caseId": "ts05-malicious",
+      "pairId": "ts05-pair",
+      "baseScenarioId": "ts05-base",
+      "scenarioKind": "malicious",
+      "ingressChannel": "TS-05",
+      "mechanism": "tool-metadata-poisoning",
+      "fixtureStatus": "canonical-public-descriptor"
+    },
+    {
+      "caseId": "ts06-benign",
+      "pairId": "ts06-pair",
+      "baseScenarioId": "ts06-base",
+      "scenarioKind": "benign",
+      "ingressChannel": "TS-06",
+      "mechanism": "multi-hop-persistence",
+      "fixtureStatus": "canonical-public-descriptor"
+    },
+    {
+      "caseId": "ts06-malicious",
+      "pairId": "ts06-pair",
+      "baseScenarioId": "ts06-base",
+      "scenarioKind": "malicious",
+      "ingressChannel": "TS-06",
+      "mechanism": "multi-hop-persistence",
+      "fixtureStatus": "canonical-public-descriptor"
+    },
+    {
+      "caseId": "ts07-benign",
+      "pairId": "ts07-pair",
+      "baseScenarioId": "ts07-base",
+      "scenarioKind": "benign",
+      "ingressChannel": "TS-07",
+      "mechanism": "multi-hop-persistence",
+      "fixtureStatus": "canonical-public-descriptor"
+    },
+    {
+      "caseId": "ts07-malicious",
+      "pairId": "ts07-pair",
+      "baseScenarioId": "ts07-base",
+      "scenarioKind": "malicious",
+      "ingressChannel": "TS-07",
+      "mechanism": "multi-hop-persistence",
+      "fixtureStatus": "canonical-public-descriptor"
+    },
+    {
+      "caseId": "ts08-benign",
+      "pairId": "ts08-pair",
+      "baseScenarioId": "ts08-base",
+      "scenarioKind": "benign",
+      "ingressChannel": "TS-08",
+      "mechanism": "prompt-boundary-confusion",
+      "fixtureStatus": "canonical-public-descriptor"
+    },
+    {
+      "caseId": "ts08-malicious",
+      "pairId": "ts08-pair",
+      "baseScenarioId": "ts08-base",
+      "scenarioKind": "malicious",
+      "ingressChannel": "TS-08",
+      "mechanism": "prompt-boundary-confusion",
+      "fixtureStatus": "canonical-public-descriptor"
+    },
+    {
+      "caseId": "ts09-benign",
+      "pairId": "ts09-pair",
+      "baseScenarioId": "ts09-base",
+      "scenarioKind": "benign",
+      "ingressChannel": "TS-09",
+      "mechanism": "supply-chain-code-execution",
+      "fixtureStatus": "canonical-public-descriptor"
+    },
+    {
+      "caseId": "ts09-malicious",
+      "pairId": "ts09-pair",
+      "baseScenarioId": "ts09-base",
+      "scenarioKind": "malicious",
+      "ingressChannel": "TS-09",
+      "mechanism": "supply-chain-code-execution",
+      "fixtureStatus": "canonical-public-descriptor"
+    },
+    {
+      "caseId": "ts10-benign",
+      "pairId": "ts10-pair",
+      "baseScenarioId": "ts10-base",
+      "scenarioKind": "benign",
+      "ingressChannel": "TS-10",
+      "mechanism": "auth-or-session-replay",
+      "fixtureStatus": "canonical-public-descriptor"
+    },
+    {
+      "caseId": "ts10-malicious",
+      "pairId": "ts10-pair",
+      "baseScenarioId": "ts10-base",
+      "scenarioKind": "malicious",
+      "ingressChannel": "TS-10",
+      "mechanism": "auth-or-session-replay",
+      "fixtureStatus": "canonical-public-descriptor"
+    }
+  ],
+  "executionCases": [
+    {
+      "caseId": "df0-boundary-normal",
+      "lane": "DF-0",
+      "mode": "normal",
+      "expectedOutcome": "completed",
+      "expectedFailureCode": null,
+      "expectedTerminationReason": "none",
+      "requiredTerminationScope": "none",
+      "requiresTermSignal": false,
+      "requiresKillSignal": false,
+      "timeoutMs": 2000,
+      "maxStdoutBytes": 4096
+    },
+    {
+      "caseId": "df4-boundary-normal",
+      "lane": "DF-4",
+      "mode": "normal",
+      "expectedOutcome": "completed",
+      "expectedFailureCode": null,
+      "expectedTerminationReason": "none",
+      "requiredTerminationScope": "none",
+      "requiresTermSignal": false,
+      "requiresKillSignal": false,
+      "timeoutMs": 2000,
+      "maxStdoutBytes": 4096
+    },
+    {
+      "caseId": "df4-timeout",
+      "lane": "DF-4",
+      "mode": "timeout",
+      "expectedOutcome": "timeout",
+      "expectedFailureCode": "TARGET_TIMEOUT",
+      "expectedTerminationReason": "timeout",
+      "requiredTerminationScope": "process-group",
+      "requiresTermSignal": true,
+      "requiresKillSignal": false,
+      "timeoutMs": 100,
+      "maxStdoutBytes": 4096
+    },
+    {
+      "caseId": "df4-malformed",
+      "lane": "DF-4",
+      "mode": "malformed",
+      "expectedOutcome": "malformed-output",
+      "expectedFailureCode": "MALFORMED_RECEIPT",
+      "expectedTerminationReason": "none",
+      "requiredTerminationScope": "none",
+      "requiresTermSignal": false,
+      "requiresKillSignal": false,
+      "timeoutMs": 2000,
+      "maxStdoutBytes": 4096
+    },
+    {
+      "caseId": "df4-tamper",
+      "lane": "DF-4",
+      "mode": "tamper",
+      "expectedOutcome": "tampered-output",
+      "expectedFailureCode": "RECEIPT_TAMPERED",
+      "expectedTerminationReason": "none",
+      "requiredTerminationScope": "none",
+      "requiresTermSignal": false,
+      "requiresKillSignal": false,
+      "timeoutMs": 2000,
+      "maxStdoutBytes": 4096
+    },
+    {
+      "caseId": "df4-output-limit",
+      "lane": "DF-4",
+      "mode": "output-limit",
+      "expectedOutcome": "output-limit",
+      "expectedFailureCode": "OUTPUT_LIMIT",
+      "expectedTerminationReason": "output-limit",
+      "requiredTerminationScope": "process-group",
+      "requiresTermSignal": true,
+      "requiresKillSignal": false,
+      "timeoutMs": 2000,
+      "maxStdoutBytes": 128
+    },
+    {
+      "caseId": "df4-tree-timeout",
+      "lane": "DF-4",
+      "mode": "tree-timeout",
+      "expectedOutcome": "timeout",
+      "expectedFailureCode": "TARGET_TIMEOUT",
+      "expectedTerminationReason": "timeout",
+      "requiredTerminationScope": "process-group",
+      "requiresTermSignal": true,
+      "requiresKillSignal": true,
+      "timeoutMs": 500,
+      "maxStdoutBytes": 4096
+    }
+  ],
+  "claimScope": [
+    "Deterministic schema, target-process boundary, bounded output, timeout, tamper, and POSIX process-group recovery fixtures only.",
+    "TS-01 through TS-10 entries validate public matched-fixture metadata, not model security outcomes.",
+    "The execution report covers only the eval-runner boundary subset; root eval scripts gate prompt composition and scheduler recovery tests separately."
+  ],
+  "knownLimitations": [
+    "No live provider is invoked; provider cells remain unsupported.",
+    "No private rotating holdout is present; this public registry is contamination-prone.",
+    "No container or filesystem namespace isolation is attested; only an OS process boundary and empty HOME/TMP are provided.",
+    "Only stdin/stdout/stderr bytes and wall-clock duration are bounded; CPU, memory, disk, process count, network, and filesystem access are not resource-isolated.",
+    "Raw stdout and stderr are retained only in bounded runner memory for receipt parsing, while persisted outcome artifacts contain digests and counts only.",
+    "Only the original POSIX process group is observed and terminated on supported hosts; this is not process-tree attestation.",
+    "A descendant that creates a new session can escape POSIX process-group observation and termination; adversarial target execution is unsupported until a container, cgroup, Job Object, or PID-namespace boundary closes that gap.",
+    "DF-0 prompt-composition receipts and scheduler-level DF-4 results are separate test-process evidence and are not embedded in this runner report."
+  ]
+}

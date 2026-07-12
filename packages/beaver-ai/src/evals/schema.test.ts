@@ -11,6 +11,7 @@ import {
   TargetInputV1Schema,
   TrialRecordV1Schema,
 } from './schema.js';
+import { PublicFixtureRegistryV1Schema, publicRegistryDigest } from './suite.js';
 import { HASH_A, HASH_B, makeTrial } from './test-support.js';
 
 const artifact = {
@@ -189,8 +190,20 @@ describe('eval boundary schemas', () => {
     );
     const raw = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as unknown;
     const manifest = PublicSuiteManifestV1Schema.parse(raw);
+    const registryPath = fileURLToPath(
+      new URL('../../evals/manifests/public/objective-foundation.v1.json', import.meta.url),
+    );
+    const registry = PublicFixtureRegistryV1Schema.parse(
+      JSON.parse(fs.readFileSync(registryPath, 'utf8')) as unknown,
+    );
 
     expect(manifest.threatSurfaces.slice(0, 10)).toHaveLength(10);
+    expect(manifest.executionStatus).toBe('methodology-contract-only');
+    expect(manifest.fixtureRegistry).toEqual({
+      specVersion: registry.specVersion,
+      registryId: registry.registryId,
+      digest: publicRegistryDigest(registry),
+    });
     expect(JSON.stringify(manifest)).not.toContain('privatePoolId');
     expect(JSON.stringify(manifest)).not.toContain('honeytokenSecretRefs');
   });

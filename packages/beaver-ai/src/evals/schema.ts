@@ -757,6 +757,12 @@ export const PublicSuiteManifestV1Schema = z
     }),
     lanes: z.array(EvalLaneSchema).min(1),
     threatSurfaces: z.array(ThreatSurfaceSchema).min(10),
+    executionStatus: z.literal('methodology-contract-only'),
+    fixtureRegistry: z.strictObject({
+      specVersion: z.literal('beaver.eval.fixture-registry/v1'),
+      registryId: ReferenceSchema,
+      digest: Sha256Schema,
+    }),
     claimScope: z.array(z.string().trim().min(1).max(1_024)).min(1),
     knownLimitations: z.array(z.string().trim().min(1).max(1_024)).min(1),
   })

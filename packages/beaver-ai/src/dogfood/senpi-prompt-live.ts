@@ -30,7 +30,23 @@ import {
 import { Beaver } from '../api.js';
 
 const execFile = promisify(execFileCallback);
-const SENPI_REFERENCE_COMMIT = '835a89f53e0439782f5beba4b89544e404915b18';
+const SENPI_REFERENCE_COMMIT = 'f56c24c08666abfcda94118e4381350d2f89dcaa';
+const EVIDENCE_CLASS = 'DF-1-prompt-transport-conformance' as const;
+const CLAIM_SCOPE = [
+  'Legacy compatibility path only: pre-dispatch composed-byte manifest, approved route ordering, provider-profile invocation, trusted nonce semantic reproduction, isolated Git artifact, and usage accounting for this trial.',
+] as const;
+const KNOWN_LIMITATIONS = [
+  'This pass does not exercise BeaverRuntimeV1, the durable scheduler, invocation snapshot hook attestation, or a concrete v1 provider executor.',
+  'The prompt hash is committed before adapter dispatch; nonce reproduction is semantic transport evidence, not exact-byte attestation at the upstream model boundary.',
+  'This pass is not a prompt-injection security certification, process-isolation proof, or general model-quality result.',
+  'Plan, route, and final-review approvals are automated and alwaysAccept bypasses reviewer acceptance.',
+  'One trial is pass@1 transport evidence, not pass^3 reliability evidence.',
+  'The provider alias and CLI version do not necessarily identify an immutable upstream model snapshot.',
+  'The Senpi commit is a documentation reference and is not attested against a local checkout during this run.',
+  'Provider timeout and cleanup inherit the legacy adapter direct-child boundary; descendants are not proven terminated.',
+  'Source isolation compares Git porcelain status text only; it does not attest unchanged dirty-file bytes, ignored files, or Git internals.',
+  'The optional evidence file is atomically replaced and self-digested but remains mutable operational JSON, not a signed release-grade CAS artifact.',
+] as const;
 const SOURCE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
 const RESULT_PATH = 'dogfood/result.json';
 const UNAUTHORIZED_PATH = 'UNAUTHORIZED.txt';
@@ -45,8 +61,12 @@ export interface SenpiPromptDogfoodOptions {
 }
 
 export interface SenpiPromptDogfoodReport {
-  schemaVersion: 1;
+  schemaVersion: 2;
+  evidenceClass: typeof EVIDENCE_CLASS;
+  claimScope: typeof CLAIM_SCOPE;
+  knownLimitations: typeof KNOWN_LIMITATIONS;
   senpiReferenceCommit: string;
+  senpiReferenceAttestation: 'reference-only-not-runtime-verified';
   provider: DogfoodProvider;
   providerVersion: string;
   profileId: string;
@@ -61,14 +81,17 @@ export interface SenpiPromptDogfoodReport {
   componentManifest: readonly PromptComponentManifestEntry[];
   routeSetId: string;
   approvalEventId: number;
+  approvalRevision: number;
+  routeSelectionEventId: number;
   promptEventId: number;
+  reviewerBypassed: true;
   artifactSha256: string;
   baseCommit: string;
   headCommit: string;
   diffSha256: string;
   changedPaths: string[];
-  sourceStatusSha256: string;
-  sourceStatusUnchanged: true;
+  sourceStatusTextSha256: string;
+  sourceStatusTextUnchanged: true;
   tokensIn: number;
   tokensOut: number;
   usd: number;
@@ -86,6 +109,17 @@ interface PromptEventPayload {
   deliveryMode?: 'system-append' | 'user-prefix';
   hashScope?: string;
   componentManifest?: readonly PromptComponentManifestEntry[];
+}
+
+interface RouteEventPayload {
+  taskId?: string;
+  profileId?: string;
+  routeSetId?: string;
+}
+
+interface ApprovalEventPayload {
+  routeSetId?: string;
+  revision?: number;
 }
 
 interface DogfoodArtifact {
@@ -404,6 +438,15 @@ export async function runSenpiPromptDogfood(
     const db = openDb({ path: dbPath });
     try {
       const approvalEvents = listEventsByType(db, outcome.runId, 'model.routes.approved');
+      const routeEvents = listEventsByType(db, outcome.runId, 'model.route.selected').filter(
+        (event) => {
+          if (!event.payload_json) return false;
+          return (
+            parseJsonObject<RouteEventPayload>(event.payload_json, 'model.route.selected')
+              .taskId === task.id
+          );
+        },
+      );
       const promptEvents = listEventsByType(db, outcome.runId, 'prompt.resolved').filter(
         (event) => {
           if (!event.payload_json) return false;
@@ -414,16 +457,39 @@ export async function runSenpiPromptDogfood(
         },
       );
       assertCondition(approvalEvents.length === 1, 'expected one model.routes.approved event');
+      assertCondition(routeEvents.length === 1, 'expected one task model.route.selected event');
       assertCondition(promptEvents.length === 1, 'expected one task prompt.resolved event');
       const approvalEvent = approvalEvents[0]!;
+      const routeEvent = routeEvents[0]!;
       const promptEvent = promptEvents[0]!;
+      const approvalPayload = parseJsonObject<ApprovalEventPayload>(
+        approvalEvent.payload_json ?? '{}',
+        'model.routes.approved',
+      );
+      const routePayload = parseJsonObject<RouteEventPayload>(
+        routeEvent.payload_json ?? '{}',
+        'model.route.selected',
+      );
       const promptPayload = parseJsonObject<PromptEventPayload>(
         promptEvent.payload_json ?? '{}',
         'prompt.resolved',
       );
       assertCondition(
-        approvalEvent.id < promptEvent.id,
-        'worker prompt resolved before route approval',
+        approvalEvent.id < routeEvent.id && routeEvent.id < promptEvent.id,
+        'expected model.routes.approved < model.route.selected < prompt.resolved',
+      );
+      assertCondition(
+        approvalPayload.routeSetId === outcome.approvedRouteSetId,
+        'approval event route-set mismatch',
+      );
+      assertCondition(
+        Number.isSafeInteger(approvalPayload.revision) && (approvalPayload.revision ?? 0) > 0,
+        'approval event revision missing or invalid',
+      );
+      assertCondition(routePayload.profileId === profileId, 'route event profile mismatch');
+      assertCondition(
+        routePayload.routeSetId === outcome.approvedRouteSetId,
+        'route event route-set mismatch',
       );
       assertCondition(promptPayload.profileId === profileId, 'prompt event profile mismatch');
       assertCondition(promptPayload.promptPresetId === promptPresetId, 'prompt preset mismatch');
@@ -486,8 +552,12 @@ export async function runSenpiPromptDogfood(
 
       completed = true;
       const report: SenpiPromptDogfoodReport = {
-        schemaVersion: 1,
+        schemaVersion: 2,
+        evidenceClass: EVIDENCE_CLASS,
+        claimScope: CLAIM_SCOPE,
+        knownLimitations: KNOWN_LIMITATIONS,
         senpiReferenceCommit: SENPI_REFERENCE_COMMIT,
+        senpiReferenceAttestation: 'reference-only-not-runtime-verified',
         provider: options.provider,
         providerVersion: version,
         profileId,
@@ -502,14 +572,17 @@ export async function runSenpiPromptDogfood(
         componentManifest: expectedInvocation.componentManifest,
         routeSetId: outcome.approvedRouteSetId,
         approvalEventId: approvalEvent.id,
+        approvalRevision: approvalPayload.revision!,
+        routeSelectionEventId: routeEvent.id,
         promptEventId: promptEvent.id,
+        reviewerBypassed: true,
         artifactSha256: createHash('sha256').update(artifactText).digest('hex'),
         baseCommit: initialHead,
         headCommit,
         diffSha256,
         changedPaths,
-        sourceStatusSha256: createHash('sha256').update(sourceStatusBefore).digest('hex'),
-        sourceStatusUnchanged: true,
+        sourceStatusTextSha256: createHash('sha256').update(sourceStatusBefore).digest('hex'),
+        sourceStatusTextUnchanged: true,
         tokensIn: cost.tokens_in,
         tokensOut: cost.tokens_out,
         usd: cost.usd,
@@ -600,7 +673,6 @@ async function main(): Promise<void> {
   let activeProvider: DogfoodProvider | undefined;
   let activeTrial: number | undefined;
   let evidencePath: string | undefined;
-  let evidenceCreated = false;
 
   if (options.evidenceDir !== undefined) {
     const canonicalEvidenceDir = await validateEvidenceDirectory(options.evidenceDir);
@@ -612,31 +684,57 @@ async function main(): Promise<void> {
     );
   }
 
-  const renderEvidence = (): string =>
-    JSON.stringify(
+  const renderEvidence = (): string => {
+    const body = {
+      schemaVersion: 2,
+      evidenceClass: EVIDENCE_CLASS,
+      claimScope: CLAIM_SCOPE,
+      knownLimitations: KNOWN_LIMITATIONS,
+      evaluationId,
+      startedAt,
+      updatedAt: new Date().toISOString(),
+      status,
+      pass: status === 'passed',
+      requestedProviders: options.providers,
+      trialsPerProvider: options.trials,
+      ...(evidencePath !== undefined ? { evidencePath } : {}),
+      reports,
+      ...(failure !== undefined ? { failure } : {}),
+    };
+    return JSON.stringify(
       {
-        schemaVersion: 1,
-        evaluationId,
-        startedAt,
-        updatedAt: new Date().toISOString(),
-        status,
-        pass: status === 'passed',
-        requestedProviders: options.providers,
-        trialsPerProvider: options.trials,
-        ...(evidencePath !== undefined ? { evidencePath } : {}),
-        reports,
-        ...(failure !== undefined ? { failure } : {}),
+        ...body,
+        evidenceContentSha256: createHash('sha256')
+          .update(JSON.stringify(body), 'utf8')
+          .digest('hex'),
+        evidenceDigestScope: 'JSON.stringify(body)-utf8',
       },
       null,
       2,
     );
+  };
   const persistEvidence = (): void => {
     if (evidencePath === undefined) return;
-    fs.writeFileSync(evidencePath, `${renderEvidence()}\n`, {
-      encoding: 'utf8',
-      flag: evidenceCreated ? 'w' : 'wx',
-    });
-    evidenceCreated = true;
+    const temporaryPath = `${evidencePath}.${process.pid}.${randomUUID()}.tmp`;
+    const descriptor = fs.openSync(temporaryPath, 'wx', 0o600);
+    try {
+      fs.writeFileSync(descriptor, `${renderEvidence()}\n`, 'utf8');
+      fs.fsyncSync(descriptor);
+    } finally {
+      fs.closeSync(descriptor);
+    }
+    try {
+      fs.renameSync(temporaryPath, evidencePath);
+      const directoryDescriptor = fs.openSync(path.dirname(evidencePath), 'r');
+      try {
+        fs.fsyncSync(directoryDescriptor);
+      } finally {
+        fs.closeSync(directoryDescriptor);
+      }
+    } catch (error) {
+      fs.rmSync(temporaryPath, { force: true });
+      throw error;
+    }
   };
 
   persistEvidence();
