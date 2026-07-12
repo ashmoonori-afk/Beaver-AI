@@ -18,7 +18,7 @@
 
 Beaver AI는 여러 LLM 코딩 에이전트가 하나의 Git 저장소에서 협업하도록 조율하는 **터미널 중심·로컬 우선 워크플로우 엔진**입니다. LLM 조언자가 오케스트레이터와 역할별 모델을 추천하면 사용자가 이를 승인한 뒤, 목표를 승인된 계획과 격리 작업으로 나눕니다. 변경은 Git worktree에서 실행하며 체크포인트, 토큰 사용량, USD 비용, 실행 이벤트를 SQLite에 기록합니다.
 
-현재 제공되는 인터페이스는 터미널 CLI와 헤드리스 TypeScript API이며, 데스크톱 GUI는 제공하지 않습니다. 제품 방향과 단계별 수용 조건은 [멀티 LLM 워크플로우 엔진 기획서](./docs/product/multi-llm-workflow-engine-plan.md)에 정리되어 있습니다.
+현재 제공되는 인터페이스는 터미널 CLI와 헤드리스 TypeScript API이며, 데스크톱 GUI는 제공하지 않습니다. 제품 방향은 [멀티 LLM 워크플로우 엔진 기획서](./docs/product/multi-llm-workflow-engine-plan.md)에, 기능의 정확한 정의·런타임 코드 종료 지점·훅 기반 터미널·개발 순서·객관적 도그푸딩 gate는 [기능 명세·런타임 종료 계약](./docs/product/beaver-capability-runtime-contracts.md)에 정리되어 있습니다.
 
 ## 현재 상태
 
@@ -34,7 +34,7 @@ Beaver AI는 여러 LLM 코딩 에이전트가 하나의 Git 저장소에서 협
 | -------------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 터미널 CLI           | 사용 가능 | 실행·목표 정제·상태 확인·이벤트 추적·비용·모델 목록·체크포인트·중단·위키 질의                                                                       |
 | 헤드리스 API         | 사용 가능 | `Beaver.init()`과 `Beaver.run()`으로 초기화·실행. `run()`은 `RunOutcome`을 반환하며 라우팅·중단 신호 입력 지원                                      |
-| 실행 제어            | 사용 가능 | 결정적 상태 머신, 작업 원장, 작업 의존성, 제한된 재시도, 최종 승인, Ctrl-C 중단                                                                     |
+| 실행 제어            | 부분 구현 | 결정적 고정 상태 머신, 작업 원장, 제한된 재시도, 최종 승인, Ctrl-C 중단. dependency readiness는 병렬 경로에서만 강제됨                              |
 | 공급자 연결          | 사용 가능 | Claude Code CLI와 Codex CLI 어댑터, 현재 item/turn JSONL 출력 형식 처리                                                                             |
 | LLM 보조 모델 라우팅 | 사용 가능 | 카탈로그 안에서 오케스트레이터와 6개 역할의 모델을 추천하고 명시적인 `model-route-approval`을 거침. 승인 라우트가 작업 힌트보다 우선                |
 | 모델별 프롬프트      | 사용 가능 | senpi를 참고한 실행 core·계열 preset 해석에 Beaver 정책·역할 합성을 추가. 구성요소 해시, 전달 방식, 최종 SHA-256 기록                               |
@@ -42,26 +42,30 @@ Beaver AI는 여러 LLM 코딩 에이전트가 하나의 Git 저장소에서 협
 | 체크포인트           | 사용 가능 | TTY에서 같은 터미널 입력, SQLite 영속 저장, 모델 라우트 승인, 별도 `checkpoints`/`answer` 명령                                                      |
 | 로그                 | 사용 가능 | 추가 전용 이벤트 ID 커서 기반 `logs --follow`. 실행 종료 뒤 남은 이벤트까지 출력하고 종료                                                           |
 | 재개                 | 부분 구현 | `resume` 명령은 상태를 `RUNNING`으로만 변경. 스케줄러 재실행은 계획                                                                                 |
-| 토큰·비용 계산       | 사용 가능 | `MeteredProviderAdapter`와 `CostLedger`가 호출별 입출력 토큰과 계산된 USD 비용을 기록. Beaver는 지출 상한, 경고, 자동 정지를 적용하지 않음          |
+| 토큰·비용 계산       | 사용 가능 | `MeteredProviderAdapter`와 `CostLedger`가 호출별 입출력 토큰과 계산된 USD 비용을 관측 원장에 기록                                                   |
 | 검토 근거            | 부분 구현 | Plan LLM 검토는 `BEAVER_REVIEWER=llm`일 때 활성화. PRD 작업 검토는 `--always-accept`를 쓰지 않으면 기본 활성화. 테스트·빌드 결과를 묶은 근거는 남음 |
 | 범용 워크플로우 DSL  | 계획      | 버전 고정 그래프, 노드별 시도 기록, 영속 스케줄러 재개, 조건 분기, 상한이 있는 맵 실행                                                              |
 
 문서에서 **계획**으로 표시된 항목은 구현이 완료되었다는 의미가 아닙니다.
 
-프롬프트 전달은 Beaver-on-Beaver 결정적 평가 3회와 Claude Code·Codex 실모델 각 1회로 검증했습니다. 결과는 [2026-07-11 senpi식 프롬프트 도그푸딩 보고서](./docs/evals/senpi-prompt-dogfood-2026-07-11.md)에서 확인할 수 있습니다. 현재 근거는 내장 공급자 전달 경로를 다루며, 동적 도구·문맥 주입과 정확한 모델 버전별 preset은 로드맵에 남아 있습니다.
+프롬프트 합성·전달은 Beaver-on-Beaver 결정적 평가 3회와 Claude Code·Codex 실모델 각 1회로 확인했습니다. 결과는 [2026-07-11 senpi식 프롬프트 도그푸딩 보고서](./docs/evals/senpi-prompt-dogfood-2026-07-11.md)에서 확인할 수 있습니다. 이는 전달 적합성 근거이며 prompt injection 보안이나 모델 품질 benchmark가 아닙니다. benign/adversarial matched corpus, 독립 grader, 신뢰구간, provider matrix, release gate는 [객관적 도그푸딩 계획](./docs/product/beaver-capability-runtime-contracts.md#8-senpi식-프롬프트-도그푸딩-계획)에 정의했습니다.
 
 ### 미완료 영역 구현 경로
 
-위 상태 표시는 각 승격 기준을 충족할 때까지 바꾸지 않습니다. 구현은 versioned workflow IR compile, node attempt 영속화, Plan·PRD 실행 통합, 검증 근거 연결, scheduler replay, 전체 DSL 공개 순서로 진행합니다.
+위 상태 표시는 각 승격 기준을 충족할 때까지 바꾸지 않습니다. 구현은 원자적 typed event/checkpoint 원장, immutable workflow IR, epoch로 fencing한 node attempt·effect receipt, Plan·PRD 실행 통합, 검증 근거와 invocation snapshot, guard/subscriber 기반 터미널, 실제 resume·fork, 전체 DSL 순서로 진행합니다.
 
-| 순서 | 영역                | 구체적 산출물                                                                                     | **사용 가능** 승격 기준                                                                                             |
-| ---- | ------------------- | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| 1    | 범용 워크플로우 DSL | versioned schema/compiler, typed reference, capability feasibility, 불변 workflow version·IR hash | 잘못된 graph와 불가능한 정책이 worker 호출 전에 실패하고, 기본 PRD 흐름이 pin된 공개 workflow로 실행됨              |
-| 2    | Git 격리            | Plan·PRD 공통 node-attempt scheduler, 단일 worktree/integration 계약, 실패 attempt artifact 보존  | 두 흐름이 같은 attempt engine을 사용하고 결정적 병합, 충돌 복구, cleanup, 통합 후 검증 테스트를 모두 통과함         |
-| 3    | 검토 근거           | base/head·diff hash, allowed-path 검사, bounded lint/test/build 결과, artifact manifest와 서명    | 모든 성공 task에 필수 근거가 있고 누락·변조된 근거가 pass하지 않으며, 통합 후 검증 실패가 task를 실패시킴           |
-| 4    | 재개                | 영속 node 상태, lease, heartbeat, idempotency/effect receipt, checkpoint 복원과 실제 replay       | 모든 node 경계 kill test가 commit/tool effect 중복이나 승인 손실 없이 재개되고, 살아 있는 lease의 takeover가 거부됨 |
+| 순서 | 영역                | 구체적 산출물                                                                                   | **사용 가능** 승격 기준                                                                     |
+| ---- | ------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| 1    | 런타임 원장         | forward v8 schema, typed event, 원자적 projection·checkpoint, legacy bridge                     | fault injection이 event와 projection/checkpoint를 분리하지 못하고 v7 data도 조회됨          |
+| 2    | 범용 워크플로우 DSL | versioned compiler, typed reference, capability feasibility, 불변 workflow version·IR hash      | 잘못된 graph와 불가능한 정책이 worker 호출 전에 실패하고 Plan·PRD가 같은 IR로 compile됨     |
+| 3    | 영속 scheduler      | node attempt, epoch-fenced lease, exact invocation snapshot, guard decision, effect receipt     | 동시 claim·stale writer test를 통과하고 uncertain effect를 자동 재시도하지 않음             |
+| 4    | Git 격리            | Plan·PRD 공통 executor, 단일 workspace/integration 계약, 실패 attempt artifact 보존             | 두 흐름이 같은 attempt engine을 쓰고 결정적 병합, 충돌 복구, cleanup, 통합 후 검증을 통과함 |
+| 5    | 검토 근거           | base/head·diff hash, allowed-path 검사, bounded lint/test/build 결과, artifact manifest·verdict | 모든 성공 task에 필수 근거가 있고 누락·변조된 근거와 통합 후 검증 실패가 pass하지 않음      |
+| 6    | 호출 provenance     | catalog, route, prompt/context, harness, usage snapshot과 alias drift 처리                      | 모든 provider call에서 attempt부터 usage까지 완전한 인과 chain을 조회할 수 있음             |
+| 7    | 훅 기반 터미널      | 공통 effect guard, ledger follower, 단일 event loop, read-only `inspect` projection             | 모든 privileged path가 guard를 거치고 renderer 실패가 run을 바꾸지 않음                     |
+| 8    | 재개와 fork         | 실제 scheduler replay, cancellation fencing, checkpoint 복원, 불변 fork lineage·compare         | process-kill test에서 effect 중복·승인 손실이 없고 fork가 원본 run을 바꾸지 않음            |
 
-PR 단위 백로그, migration, kill/replay matrix, senpi식 prompt 도그푸딩 gate는 [엔진 기획서](./docs/product/multi-llm-workflow-engine-plan.md#115-current-status-completion-backlog)에 정의되어 있습니다.
+issue 단위 백로그, migration, kill/replay matrix, 훅 계약, 객관적 도그푸딩 gate는 [기능 명세·런타임 종료 계약](./docs/product/beaver-capability-runtime-contracts.md)에 정의했고, [엔진 기획서](./docs/product/multi-llm-workflow-engine-plan.md#115-current-status-completion-backlog)는 phase 단위 지도를 유지합니다.
 
 ## 빠른 시작
 
@@ -265,7 +269,7 @@ TTY의 같은 터미널 프롬프트에는 `approve`, `reject`, `comment 설명`
 | `coder`                                                     | `codex/default`          |
 | `planner`, `reviewer`, `tester`, `integrator`, `summarizer` | `claude-code/sonnet-4.6` |
 
-`beaver models`는 현재 내장된 프로필, 품질 등급, 오케스트레이터 적격성, 확정된 프롬프트 프리셋을 보여 줍니다. 각 선택은 `source`, `role`, `task`, `profile`, `provider`, `model`과 함께 `model.route.selected` 이벤트로 기록됩니다. 복구 가능한 공급자 대체 실행은 `agent.provider.fallback`을 남기며 Beaver의 비용 계산과는 별개입니다.
+`beaver models`는 현재 내장된 프로필, 품질 등급, 오케스트레이터 적격성, 확정된 프롬프트 프리셋을 보여 줍니다. 각 선택은 `source`, `role`, `task`, `profile`, `provider`, `model`과 함께 `model.route.selected` 이벤트로 기록됩니다. 복구 가능한 공급자 대체 실행은 `agent.provider.fallback`을 남깁니다.
 
 senpi의 모델 프리셋 구조를 참고한 프롬프트 합성기도 현재 호출 경로에 연결되어 있습니다.
 
@@ -280,7 +284,7 @@ senpi의 모델 프리셋 구조를 참고한 프롬프트 합성기도 현재 �
 ### 아직 남은 범위
 
 - 현재 내장 카탈로그는 Claude Code와 Codex 프로필에 집중되어 있습니다. 원격 모델 계열 3개와 로컬·OpenAI 호환 엔드포인트 적합성 검증은 계획 단계입니다.
-- 기능, 데이터 소재지, 문맥 적합성, 관측 품질, 예상 비용을 이용한 적격성 필터와 점수 기반 정책은 아직 범용화되지 않았습니다.
+- 기능, 데이터 소재지, 문맥 적합성, 관측 품질을 이용한 적격성 필터와 점수 기반 정책은 아직 범용화되지 않았습니다.
 - 변경 불가능한 카탈로그·정책 스냅샷, 암호화 프롬프트 스냅샷, 프로젝트·조직 override, `prompt.changed` 이벤트는 계획 단계입니다.
 - 공급자 요청 ID를 이용한 확정 사용량·비용 대조는 더 보강해야 합니다.
 
@@ -297,8 +301,6 @@ beaver costs --json
 ```
 
 `status`는 원장의 실제 작업 수와 비용 합계를 사용합니다. `costs`는 최근 실행을 기본으로 조회하며, 실행 ID를 지정하면 공급자·모델별 호출 수, 입력·출력 토큰, 계산된 USD 비용을 보여 줍니다.
-
-Beaver 자체는 **지출 상한, 임계값 경고, 비용 기준 자동 정지**를 적용하지 않습니다. 비용 계산은 관측용입니다. 강제 가능한 계정 한도가 필요하면 공급자 측 결제 제어를 사용하세요. 공급자 자체의 호출 속도, 할당량, 계정 한도 오류는 일반적인 제한형 대체 실행을 유발할 수 있습니다.
 
 ## 설정
 

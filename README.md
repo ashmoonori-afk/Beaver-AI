@@ -18,7 +18,7 @@
 
 Beaver AI is a **terminal-first, local-first workflow engine** for coordinating multiple LLM coding agents in one Git repository. It asks an LLM advisor to recommend a model for the orchestrator and each role, waits for explicit approval, then turns a goal into an approved plan and isolated tasks. Changes run in Git worktrees, while checkpoints, token usage, USD cost, and execution events are recorded in SQLite.
 
-The current interfaces are a terminal CLI and a headless TypeScript API; there is no desktop GUI. Product direction and phase-by-phase acceptance criteria are documented in the [Multi-LLM Workflow Engine plan](./docs/product/multi-llm-workflow-engine-plan.md) (Korean).
+The current interfaces are a terminal CLI and a headless TypeScript API; there is no desktop GUI. Product direction is documented in the [Multi-LLM Workflow Engine plan](./docs/product/multi-llm-workflow-engine-plan.md), while the exact capability definitions, runtime code closure points, hook-first terminal design, implementation order, and objective dogfood gates are in the [Capability and Runtime Closure Contract](./docs/product/beaver-capability-runtime-contracts.md) (both in Korean).
 
 ## Current status
 
@@ -34,7 +34,7 @@ This repository is transitioning into a multi-LLM workflow engine. Interpret fea
 | ---------------------------- | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Terminal CLI                 | Available             | run · goal refinement · status · event tail · costs · model catalog · checkpoints · abort · wiki query                                                            |
 | Headless API                 | Available             | Initialize and run goals through `Beaver.init()` and `Beaver.run()`; `run()` returns a `RunOutcome` and accepts route and abort-signal inputs                     |
-| Execution control            | Available             | Deterministic state machine, task ledger, task dependencies, bounded retries, final approval, Ctrl-C abort                                                        |
+| Execution control            | Partially implemented | Deterministic fixed state machine, task ledger, bounded retries, final approval, and Ctrl-C abort; dependency readiness is enforced only in the parallel path     |
 | Provider connections         | Available             | Claude Code CLI and Codex CLI adapters, including their current item/turn JSONL output forms                                                                      |
 | LLM-assisted model routing   | Available             | Catalog-bound recommendation for the orchestrator and six roles, followed by an explicit `model-route-approval`; approved routes override task hints              |
 | Model-specific prompts       | Available             | Senpi-inspired execution-core/family-preset resolution plus Beaver policy/role composition, component hashes, delivery mode, and final SHA-256                    |
@@ -42,26 +42,30 @@ This repository is transitioning into a multi-LLM workflow engine. Interpret fea
 | Checkpoints                  | Available             | Same-terminal input on TTY, durable SQLite storage, model-route approval, and separate `checkpoints`/`answer` commands                                            |
 | Logs                         | Available             | `logs --follow` based on an append-only event ID cursor; drains remaining events and exits once a terminal run ends                                               |
 | Resume                       | Partially implemented | The `resume` command only changes the state to `RUNNING`. Scheduler replay is planned                                                                             |
-| Token and cost accounting    | Available             | `MeteredProviderAdapter` and `CostLedger` record per-call input/output tokens and calculated USD cost; Beaver applies no spend cap, warning, or automatic stop    |
+| Token and cost accounting    | Available             | `MeteredProviderAdapter` and `CostLedger` record per-call input/output tokens and calculated USD cost as observational accounting                                 |
 | Review evidence              | Partially implemented | Plan LLM review is opt-in with `BEAVER_REVIEWER=llm`; PRD task review is enabled unless `--always-accept` is used. Automatic test/build evidence bundling remains |
 | General-purpose workflow DSL | Planned               | Version-pinned graph, node attempts, durable scheduler resume, conditionals, bounded map                                                                          |
 
 Items marked **Planned** in the docs do not mean the implementation is complete.
 
-Prompt delivery is covered by a three-trial deterministic Beaver-on-Beaver gate and one live Claude Code plus one live Codex trial. See the [2026-07-11 senpi-style prompt dogfood report](./docs/evals/senpi-prompt-dogfood-2026-07-11.md). This evidence covers the built-in provider transports; dynamic tool/context injection and exact-version presets remain roadmap work.
+Prompt composition and delivery are covered by a three-trial deterministic Beaver-on-Beaver gate plus one live Claude Code trial and one live Codex trial. See the [2026-07-11 senpi-style prompt dogfood report](./docs/evals/senpi-prompt-dogfood-2026-07-11.md). This is transport-conformance evidence, not a prompt-injection security or model-quality benchmark. The matched benign/adversarial corpus, independent graders, confidence intervals, provider matrix, and release gates are specified in the [objective dogfood plan](./docs/product/beaver-capability-runtime-contracts.md#8-senpi식-프롬프트-도그푸딩-계획) (in Korean).
 
 ### Delivery path for incomplete areas
 
-The status labels above remain unchanged until the corresponding promotion gate is met. Work proceeds in dependency order: compile a versioned workflow IR, persist node attempts, converge Plan and PRD execution, attach verification evidence, enable scheduler replay, then expose the complete DSL.
+The status labels above remain unchanged until the corresponding promotion gate is met. The dependency order starts with an atomic typed event/checkpoint ledger, then compiles an immutable workflow IR, persists fenced node attempts and effect receipts, converges Plan and PRD execution, attaches verification evidence and invocation snapshots, moves the terminal onto guard/subscriber hooks, and only then enables true resume, fork, and the complete DSL.
 
-| Order | Area                         | Concrete deliverables                                                                                            | Promotion gate to **Available**                                                                                                     |
-| ----- | ---------------------------- | ---------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| 1     | General-purpose workflow DSL | Versioned schema/compiler, typed references, capability feasibility, immutable workflow version and IR hash      | Invalid graphs and impossible policies fail before a worker call; the built-in PRD flow runs from a pinned public workflow          |
-| 2     | Git isolation                | Shared Plan/PRD node-attempt scheduler, one worktree/integration contract, failed-attempt artifact preservation  | Plan and PRD use the same attempt engine; deterministic merge, conflict recovery, cleanup, and post-integration checks all pass     |
-| 3     | Review evidence              | Base/head and diff hashes, allowed-path checks, bounded lint/test/build results, artifact manifest and signature | Every successful task has required evidence; missing or altered evidence cannot pass, and a failed post-merge verification fails it |
-| 4     | Resume                       | Durable node states, leases, heartbeats, idempotency/effect receipts, checkpoint restoration and real replay     | Kill tests at every node boundary resume without a duplicate commit/tool effect or lost approval, and live leases reject takeover   |
+| Order | Area                         | Concrete deliverables                                                                                            | Promotion gate to **Available**                                                                                                                 |
+| ----- | ---------------------------- | ---------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1     | Runtime ledger               | Forward-compatible v8 schema, typed events, atomic projections and checkpoints, legacy bridge                    | Fault injection cannot separate an event from its projection or checkpoint; v7 data stays readable                                              |
+| 2     | General-purpose workflow DSL | Versioned compiler, typed references, capability feasibility checks, immutable workflow version and IR hash      | Invalid graphs and impossible policies fail before any worker call; Plan and PRD compile to the same IR                                         |
+| 3     | Durable scheduler            | Node attempts, epoch-fenced leases, exact invocation snapshots, guard decisions, effect receipts                 | Concurrent-claim and stale-writer tests pass; uncertain effects are never retried automatically                                                 |
+| 4     | Git isolation                | Shared Plan/PRD executor, one workspace/integration contract, failed-attempt artifact preservation               | Plan and PRD use the same attempt engine; deterministic merge, conflict recovery, cleanup, and post-integration checks all pass                 |
+| 5     | Review evidence              | Base, head, and diff hashes, allowed-path checks, bounded lint/test/build results, artifact manifest and verdict | Every successful task carries the required evidence; missing or altered evidence cannot pass, and failed post-merge verification fails the task |
+| 6     | Invocation provenance        | Catalog, route, prompt/context, harness, usage snapshots, and alias-drift handling                               | Every provider call has one complete attempt-to-usage causal chain                                                                              |
+| 7     | Hook-first terminal          | Common effect guard, ledger follower, single event loop, read-only `inspect` projections                         | Every privileged path passes through the guard; renderer failure cannot mutate the run                                                          |
+| 8     | Resume and fork              | Real scheduler replay, cancellation fencing, checkpoint restoration, immutable fork lineage and comparison       | Process-kill tests show no duplicate effect or lost approval; forks do not mutate the source run                                                |
 
-The PR-sized backlog, migration plan, kill/replay matrix, and senpi-style prompt dogfood gate are specified in the [engine plan](./docs/product/multi-llm-workflow-engine-plan.md#115-current-status-completion-backlog).
+The issue-sized backlog, migration plan, kill/replay matrix, hook contract, and objective dogfood gates are specified in the [Capability and Runtime Closure Contract](./docs/product/beaver-capability-runtime-contracts.md); the [engine plan](./docs/product/multi-llm-workflow-engine-plan.md#115-current-status-completion-backlog) retains the phase-level map.
 
 ## Quick start
 
@@ -265,7 +269,7 @@ A provider-only `--provider` or headless selector constrains the advisor's candi
 | `coder`                                                     | `codex/default`          |
 | `planner`, `reviewer`, `tester`, `integrator`, `summarizer` | `claude-code/sonnet-4.6` |
 
-`beaver models` shows the currently built-in profiles, quality tiers, orchestrator eligibility, and resolved prompt presets. Every selection is recorded as a `model.route.selected` event, along with source, role, task, profile, provider, and model. Recoverable provider fallback records `agent.provider.fallback`; it is unrelated to Beaver's cost accounting.
+`beaver models` shows the currently built-in profiles, quality tiers, orchestrator eligibility, and resolved prompt presets. Every selection is recorded as a `model.route.selected` event, along with source, role, task, profile, provider, and model. Recoverable provider fallback records `agent.provider.fallback`.
 
 A prompt composer modeled on senpi's model preset structure is also wired into the current call path.
 
@@ -280,7 +284,7 @@ A prompt composer modeled on senpi's model preset structure is also wired into t
 ### Remaining scope
 
 - The current built-in catalog focuses on Claude Code and Codex profiles. Three remote model families and local/OpenAI-compatible endpoint conformance are planned.
-- Eligibility filtering and score-based policy using capability, data residency, context fit, observed quality, and expected cost are not yet generalized.
+- Eligibility filtering and score-based policy using capability, data residency, context fit, and observed quality are not yet generalized.
 - An immutable catalog/policy snapshot, encrypted prompt snapshots, project/organization overrides, and a `prompt.changed` event are planned.
 - Provider-request-ID-based authoritative usage and cost reconciliation need further hardening.
 
@@ -297,8 +301,6 @@ beaver costs --json
 ```
 
 `status` uses the ledger's actual task count and cost total. `costs` defaults to the most recent run; given a run ID, it outputs call count, input/output tokens, and calculated USD by provider/model.
-
-Beaver itself imposes **no spend cap, threshold warning, or automatic cost-based stop**. Accounting is observational: use provider-side billing controls if you need an enforceable account limit. A provider's own rate, quota, or account-limit error can still trigger the normal bounded fallback path.
 
 ## Configuration
 
