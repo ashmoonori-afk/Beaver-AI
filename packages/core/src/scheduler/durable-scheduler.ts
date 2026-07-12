@@ -891,11 +891,7 @@ function reconcileTerminalAttempts(db: Db, runtime: PinnedRuntime, now: string):
     const attempt = readLatestAttempt(db, row.id);
     if (!attempt) {
       if (row.status === 'SUCCEEDED') {
-        throw schedulerError(
-          'SCHEDULER_ATTEMPT_STATE_INVALID',
-          runtime.runId,
-          `succeeded node '${nodeKey}' has no durable attempt`,
-        );
+        assertReusedNodeSucceeded(db, runtime, row);
       }
       continue;
     }
@@ -932,6 +928,61 @@ function reconcileTerminalAttempts(db: Db, runtime: PinnedRuntime, now: string):
       eventType,
       attemptEvent.id,
       now,
+    );
+  }
+}
+
+function assertReusedNodeSucceeded(db: Db, runtime: PinnedRuntime, node: NodeRunRow): void {
+  const lineage = db
+    .prepare(
+      `SELECT reused.output_digest, reused.node_spec_hash,
+              source.status AS source_status, source.output_digest AS source_output,
+              attempt.status AS attempt_status, attempt.result_digest AS attempt_result,
+              evidence.verdict, evidence.bundle_hash, evidence.run_id AS evidence_run_id,
+              evidence.node_run_id AS evidence_node_run_id,
+              evidence.node_spec_hash AS evidence_node_spec_hash
+       FROM fork_reused_nodes AS reused
+       JOIN node_runs AS source ON source.id = reused.source_node_run_id
+       JOIN node_attempts AS attempt ON attempt.id = reused.source_attempt_id
+       JOIN evidence_bundles AS evidence ON evidence.id = reused.source_evidence_bundle_id
+       WHERE reused.child_run_id = ? AND reused.child_node_run_id = ?`,
+    )
+    .get(runtime.runId, node.id) as
+    | {
+        output_digest: string;
+        node_spec_hash: string;
+        source_status: string;
+        source_output: string | null;
+        attempt_status: string;
+        attempt_result: string | null;
+        verdict: string;
+        bundle_hash: string;
+        evidence_run_id: string;
+        evidence_node_run_id: string;
+        evidence_node_spec_hash: string;
+      }
+    | undefined;
+  const completedEvent = readSingleNodeTerminalEvent(db, 'node.completed', node.id);
+  if (
+    !lineage ||
+    !node.output_digest ||
+    lineage.output_digest !== node.output_digest ||
+    lineage.node_spec_hash !== node.node_spec_hash ||
+    lineage.source_status !== 'SUCCEEDED' ||
+    lineage.source_output !== node.output_digest ||
+    lineage.attempt_status !== 'SUCCEEDED' ||
+    lineage.attempt_result !== node.output_digest ||
+    lineage.verdict !== 'pass' ||
+    lineage.bundle_hash !== node.output_digest ||
+    lineage.evidence_node_spec_hash !== node.node_spec_hash ||
+    !completedEvent ||
+    completedEvent.payload.outputDigest !== node.output_digest ||
+    completedEvent.payload.reused !== true
+  ) {
+    throw schedulerError(
+      'SCHEDULER_EVIDENCE_PROOF_INVALID',
+      runtime.runId,
+      `succeeded node '${node.node_key}' has neither an attempt nor an exact fork reuse proof`,
     );
   }
 }
