@@ -166,6 +166,8 @@ export * from './runtime/guard-effects.js';
 
 // verification/ — immutable proof bundles and durable success gates
 export * from './verification/evidence-bundle.js';
+export * from './verification/evidence-ledger.js';
+export * from './verification/runner.js';
 
 // prompts/v1 — serializable Senpi-inspired registry and fail-closed resolver
 export * from './prompts/v1/registry.js';

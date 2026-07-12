@@ -125,6 +125,10 @@ describe('@beaver-ai/core barrel', () => {
     expect(typeof core.createEvidenceBundle).toBe('function');
     expect(typeof core.verifyEvidenceBundle).toBe('function');
     expect(typeof core.assertEvidenceBundlePass).toBe('function');
+    expect(typeof core.recordArtifactProvenance).toBe('function');
+    expect(typeof core.commitAttemptEvidence).toBe('function');
+    expect(typeof core.resolveCommandPolicy).toBe('function');
+    expect(typeof core.runCommandObligation).toBe('function');
   });
 
   it('exposes the immutable prompt registry and resolver', () => {
