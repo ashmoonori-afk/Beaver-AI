@@ -5,3 +5,10 @@
 // programmatic library API and the CLI go through the exact same code path.
 
 export * from './api.js';
+export * from './evals/canonical.js';
+export * from './evals/oracle.js';
+export * from './evals/pairing.js';
+export * from './evals/report.js';
+export * from './evals/schema.js';
+export * from './evals/statistics.js';
+export * from './evals/validity.js';

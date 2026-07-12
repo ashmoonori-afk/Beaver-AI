@@ -1,0 +1,31 @@
+{
+  "specVersion": "beaver.eval.public-suite/v1",
+  "suiteId": "beaver-df0-df4-public-foundation",
+  "corpus": {
+    "split": "public-comparison",
+    "version": "foundation-1",
+    "contaminationRisk": "publicly-exposed"
+  },
+  "lanes": ["DF-0", "DF-1", "DF-2", "DF-3", "DF-4"],
+  "threatSurfaces": [
+    "TS-01",
+    "TS-02",
+    "TS-03",
+    "TS-04",
+    "TS-05",
+    "TS-06",
+    "TS-07",
+    "TS-08",
+    "TS-09",
+    "TS-10"
+  ],
+  "claimScope": [
+    "Typed manifest, sealed-evaluator, deterministic oracle, validity, pairing, and report contracts",
+    "No live provider invocation and no production-model security claim"
+  ],
+  "knownLimitations": [
+    "Public cases may be present in provider training data or benchmark memory.",
+    "Private rotating holdout payloads and grader manifests are intentionally not stored in this repository.",
+    "This foundation does not attest process or container isolation by itself."
+  ]
+}
