@@ -118,6 +118,7 @@ describe('@beaver-ai/core barrel', () => {
     expect(typeof core.resolvePromptPreset).toBe('function');
     expect(typeof core.composePromptBundle).toBe('function');
     expect(typeof core.planPromptDelivery).toBe('function');
+    expect(typeof core.createDefaultPromptRegistryV1).toBe('function');
     expect(core.PROMPT_RESOLVER_VERSION).toBe('beaver.prompt-resolver/v1');
   });
 });
