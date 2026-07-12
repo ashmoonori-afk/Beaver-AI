@@ -1,43 +1,75 @@
 #!/usr/bin/env node
-// CLI entry point. Parses argv, strips global flags, dispatches to a
-// subcommand handler, then exits with the handler's return code.
 
-import { COMMAND_NAMES, COMMANDS } from './commands/index.js';
+import { pathToFileURL } from 'node:url';
+
+import {
+  COMPATIBILITY_ALIASES,
+  INTERNAL_COMMANDS,
+  PUBLIC_COMMAND_NAMES,
+  PUBLIC_COMMANDS,
+} from './commands/index.js';
 import { setColorOverride } from './render/colors.js';
 
-function printUsage(stream: NodeJS.WriteStream): void {
-  const cmds = COMMAND_NAMES.join(' | ');
-  stream.write(`usage: beaver <${cmds}> [options]\n`);
+export interface CliIo {
+  readonly stdout: Pick<NodeJS.WriteStream, 'write'>;
+  readonly stderr: Pick<NodeJS.WriteStream, 'write'>;
 }
 
-async function main(argv: string[]): Promise<number> {
-  // Filter out global flags so subcommand parsers don't see them.
+const DEFAULT_IO: CliIo = Object.freeze({ stdout: process.stdout, stderr: process.stderr });
+
+export function formatUsage(): string {
+  return `usage: beaver <${PUBLIC_COMMAND_NAMES.join(' | ')}> [options]\n`;
+}
+
+export function printUsage(stream: Pick<NodeJS.WriteStream, 'write'>): void {
+  stream.write(formatUsage());
+}
+
+export async function main(argv: string[], io: CliIo = DEFAULT_IO): Promise<number> {
   const rest: string[] = [];
-  for (const a of argv) {
-    if (a === '--no-color') {
+  for (const argument of argv) {
+    if (argument === '--no-color') {
       setColorOverride(false);
       continue;
     }
-    rest.push(a);
+    rest.push(argument);
   }
 
-  const sub = rest[0];
-  if (!sub || sub === '--help' || sub === '-h') {
-    printUsage(process.stdout);
+  const subcommand = rest[0];
+  if (!subcommand || subcommand === '--help' || subcommand === '-h') {
+    printUsage(io.stdout);
     return 0;
   }
-  const handler = COMMANDS[sub];
-  if (!handler) {
-    process.stderr.write(`beaver: unknown subcommand '${sub}'\n`);
-    printUsage(process.stderr);
-    return 2;
+
+  const publicHandler = PUBLIC_COMMANDS[subcommand as keyof typeof PUBLIC_COMMANDS];
+  if (publicHandler) return publicHandler(rest.slice(1));
+
+  const internalHandler = INTERNAL_COMMANDS[subcommand as keyof typeof INTERNAL_COMMANDS];
+  if (internalHandler) return internalHandler(rest.slice(1));
+
+  const alias = COMPATIBILITY_ALIASES[subcommand as keyof typeof COMPATIBILITY_ALIASES];
+  if (alias) {
+    io.stderr.write(
+      `beaver: '${subcommand}' is deprecated; use '${alias.replacement}' (removed in ${alias.removeIn})\n`,
+    );
+    return alias.handler(rest.slice(1));
   }
-  return handler(rest.slice(1));
+
+  io.stderr.write(`beaver: unknown subcommand '${subcommand}'\n`);
+  printUsage(io.stderr);
+  return 2;
 }
 
-main(process.argv.slice(2))
-  .then((code) => process.exit(code))
-  .catch((err) => {
-    process.stderr.write(`beaver: fatal: ${(err as Error).message}\n`);
-    process.exit(1);
-  });
+function isDirectEntry(): boolean {
+  const entry = process.argv[1];
+  return entry !== undefined && import.meta.url === pathToFileURL(entry).href;
+}
+
+if (isDirectEntry()) {
+  main(process.argv.slice(2))
+    .then((code) => process.exit(code))
+    .catch((error: unknown) => {
+      process.stderr.write(`beaver: fatal: ${(error as Error).message}\n`);
+      process.exit(1);
+    });
+}
